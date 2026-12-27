@@ -8,6 +8,7 @@
     macroSuggestions: [],
     selectedChipTags: new Set(),
     latestWeightEntry: null,
+    savingWeight: false,
   };
 
   function round1(val) {
@@ -105,6 +106,7 @@
   }
 
   async function saveWeightFromModal() {
+    if (proState.savingWeight) return;
     showWeightModalError("");
     const dateIso = $("weightModalDate").value || CaloDB.getLocalTodayIso();
     const rawKg = String($("weightModalInput").value || "").replace(",", ".");
@@ -116,6 +118,8 @@
       return;
     }
 
+    proState.savingWeight = true;
+    $("btnWeightModalSave").disabled = true;
     try {
       await CaloDB.setWeight(dateIso, kg, note);
       closeWeightModal();
@@ -124,6 +128,9 @@
       toast(`Zapisano wagę: ${round1(kg).toFixed(1)} kg (${dateIso})`);
     } catch (err) {
       showWeightModalError(err.message || "Nie udało się zapisać wagi.");
+    } finally {
+      proState.savingWeight = false;
+      $("btnWeightModalSave").disabled = false;
     }
   }
 
@@ -145,17 +152,14 @@
     const data = await CaloDB.getWeightAnalytics(proState.weightDays);
     const s = data.summary;
 
-    // Update range buttons
     document.querySelectorAll(".weight-range-btn").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.days) === proState.weightDays);
     });
 
-    // Prefill inline quick input date with today if empty
     if (!$("histWeightDate").value) {
       $("histWeightDate").value = CaloDB.getLocalTodayIso();
     }
 
-    // Render 4 KPI tiles
     const latestTxt = s.latest_weight !== null ? `${s.latest_weight.toFixed(1)} kg` : "—";
     const ma7Txt = s.current_ma7 !== null ? `${s.current_ma7.toFixed(1)} kg` : "—";
 
@@ -219,7 +223,6 @@
     const chartW = w - padL - padR;
     const chartH = h - padT - padB;
 
-    // Weight Y scale (left axis) with clean padding
     let minW = Math.min(...weightValues);
     let maxW = Math.max(...weightValues);
     if (maxW - minW < 1.2) {
@@ -233,7 +236,6 @@
     }
     const spanW = Math.max(0.5, maxW - minW);
 
-    // Calories Y scale (right axis)
     const settings = window.CaloApp ? window.CaloApp.getSettings() : CaloDB.DEFAULT_SETTINGS;
     const goalKcal = Math.max(1200, Number(settings.daily_kcal) || 2200);
     const maxKcal = Math.max(goalKcal * 1.25, ...tl.map((p) => p.kcal || 0), 1000);
@@ -244,7 +246,6 @@
     const yWeight = (kg) => padT + chartH * (1 - (kg - minW) / spanW);
     const yKcal = (kcal) => padT + chartH * (1 - kcal / maxKcal);
 
-    // Grid lines (3 horizontal ticks)
     let gridSvg = "";
     const wTicks = [minW, (minW + maxW) / 2, maxW];
     wTicks.forEach((val) => {
@@ -257,7 +258,6 @@
         </text>`;
     });
 
-    // Right axis labels (kcal)
     [0, Math.round(maxKcal / 2), Math.round(maxKcal)].forEach((kv) => {
       const y = yKcal(kv);
       gridSvg += `
@@ -266,7 +266,6 @@
         </text>`;
     });
 
-    // Background calorie bars
     const barW = Math.max(5, Math.min(20, (chartW / n) * 0.56));
     let barsSvg = "";
     tl.forEach((p, idx) => {
@@ -283,7 +282,6 @@
       }
     });
 
-    // Average calories horizontal dashed reference line
     let avgKcalLineSvg = "";
     if (data.summary.avg_kcal_period > 0) {
       const yAvg = yKcal(data.summary.avg_kcal_period);
@@ -295,7 +293,6 @@
         </text>`;
     }
 
-    // 7-day moving average polyline (segments across non-null points)
     const maPoints = [];
     tl.forEach((p, idx) => {
       if (p.ma7_kg !== null) {
@@ -307,7 +304,6 @@
         ? `<polyline points="${maPoints.join(" ")}" fill="none" stroke="#06b6d4" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />`
         : "";
 
-    // Daily weight points + subtle connecting dashed line
     const rawPts = [];
     let dotsSvg = "";
     tl.forEach((p, idx) => {
@@ -326,7 +322,6 @@
         ? `<polyline points="${rawPts.join(" ")}" fill="none" stroke="rgba(245, 158, 11, 0.45)" stroke-width="1.3" stroke-dasharray="3 3" />`
         : "";
 
-    // X-axis date labels (every 2nd or 5th day depending on range)
     const labelEvery = n > 18 ? 4 : 2;
     let xLabelsSvg = "";
     tl.forEach((p, idx) => {
@@ -385,6 +380,7 @@
   }
 
   async function saveInlineHistoryWeight() {
+    if (proState.savingWeight) return;
     const dateIso = $("histWeightDate").value || CaloDB.getLocalTodayIso();
     const rawKg = String($("histWeightInput").value || "").replace(",", ".");
     const kg = Number(rawKg);
@@ -392,15 +388,22 @@
       toast("Wpisz poprawną wagę w kg (np. 88.5).");
       return;
     }
-    await CaloDB.setWeight(dateIso, kg, "");
-    $("histWeightInput").value = "";
-    await updateTodayWeightPill();
-    await renderWeightAnalyticsSection();
-    toast(`Zapisano wagę: ${round1(kg).toFixed(1)} kg (${dateIso})`);
+    proState.savingWeight = true;
+    $("btnHistWeightSave").disabled = true;
+    try {
+      await CaloDB.setWeight(dateIso, kg, "");
+      $("histWeightInput").value = "";
+      await updateTodayWeightPill();
+      await renderWeightAnalyticsSection();
+      toast(`Zapisano wagę: ${round1(kg).toFixed(1)} kg (${dateIso})`);
+    } finally {
+      proState.savingWeight = false;
+      $("btnHistWeightSave").disabled = false;
+    }
   }
 
   // =========================================================
-  // D. ASYSTENT "DOMKNIJ MAKRO" (GEMINI AI)
+  // D. ASYSTENT "DOMKNIJ MAKRO" (GEMINI AI + GOOGLE SEARCH GROUNDING)
   // =========================================================
   function showMacroError(msg) {
     const box = $("macroCloserError");
@@ -452,12 +455,14 @@
     showMacroError("");
     showMacroInfo("");
     const { remaining } = getRemainingBudget();
+    const settings = window.CaloApp ? window.CaloApp.getSettings() : CaloDB.DEFAULT_SETTINGS;
 
     $("mcRemKcal").textContent = `${remaining.kcal} kcal`;
     $("mcRemKcal").style.color = remaining.kcal < 0 ? "var(--danger)" : "var(--primary)";
     $("mcRemP").textContent = `${remaining.protein_g} g`;
     $("mcRemF").textContent = `${remaining.fat_g} g`;
     $("mcRemC").textContent = `${remaining.carbs_g} g`;
+    $("mcUseSearchCheck").checked = Boolean(settings.macro_search_grounding ?? true);
 
     $("macroCloserLoading").classList.add("hidden");
     $("macroCloserModal").classList.remove("hidden");
@@ -480,6 +485,7 @@
 
     const { targets, consumed, remaining } = getRemainingBudget();
     const favoriteProducts = await CaloDB.getProducts();
+    const useSearchGrounding = $("mcUseSearchCheck").checked;
 
     const chipNotes = [...proState.selectedChipTags];
     const typedPrefs = $("macroPrefsInput").value.trim();
@@ -487,8 +493,11 @@
 
     $("macroCloserResults").innerHTML = "";
     $("macroCloserSummary").classList.add("hidden");
+    $("macroGroundingBox").classList.add("hidden");
     $("macroCloserLoading").classList.remove("hidden");
-    $("macroLoadingText").textContent = `Gemini (${settings.gemini_model}) dobiera 3 posiłki...`;
+    $("macroLoadingText").textContent = useSearchGrounding
+      ? `Gemini (${settings.gemini_model}) sprawdza produkty w Google...`
+      : `Gemini (${settings.gemini_model}) dobiera 3 posiłki...`;
     $("btnRunMacroCloser").disabled = true;
 
     try {
@@ -497,6 +506,7 @@
         modelName: settings.gemini_model,
         autoRetryEnabled: Boolean(settings.auto_retry_enabled),
         fallbackModel: settings.fallback_model,
+        useSearchGrounding,
         remaining,
         consumed,
         targets,
@@ -525,6 +535,21 @@
         $("macroCloserSummary").classList.remove("hidden");
       }
 
+      // Grounding badge & sources
+      const gBox = $("macroGroundingBox");
+      if (res.grounding && res.grounding.used) {
+        const srcLinks = (res.grounding.sources || [])
+          .map(
+            (s) =>
+              `<a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title)}</a>`
+          )
+          .join(" • ");
+        gBox.innerHTML = `<strong>🌐 Zweryfikowano w Google Search</strong>${srcLinks ? `<div class="grounding-links">${srcLinks}</div>` : ""}`;
+        gBox.classList.remove("hidden");
+      } else {
+        gBox.classList.add("hidden");
+      }
+
       renderMacroSuggestionCards(res.suggestions);
     } catch (err) {
       showMacroError(err.message || "Nie udało się wygenerować propozycji posiłków.");
@@ -542,7 +567,10 @@
       const ingHtml = (meal.ingredients || [])
         .map(
           (i) =>
-            `<li><span>${escapeHtml(i.name)}</span><strong>${Math.round(i.weight_g)} g</strong></li>`
+            `<li>
+              <span class="sug-ing-name">${escapeHtml(i.name)}</span>
+              <span class="sug-ing-vals"><strong>${Math.round(i.weight_g)} g</strong><small class="sug-ing-kcal">${Math.round(i.kcal)} kcal</small></span>
+            </li>`
         )
         .join("");
 
@@ -551,7 +579,7 @@
       card.innerHTML = `
         <div class="sug-head">
           <div>
-            <span class="sug-num">#${idx + 1} • ⏱ ${meal.prep_time_min} min</span>
+            <span class="sug-num">#${idx + 1} • ⏱ ${meal.prep_time_min} min${meal.totals_recalculated ? " • ∑ przeliczono" : ""}</span>
             <h4>${escapeHtml(meal.meal_name)}</h4>
           </div>
           <span class="meal-kcal">${Math.round(meal.kcal)} kcal</span>
@@ -569,25 +597,32 @@
         </div>
       `;
 
-      card.querySelector('[data-act="add"]').onclick = async () => {
-        const currentDate = window.CaloApp ? window.CaloApp.getCurrentDate() : CaloDB.getLocalTodayIso();
-        await CaloDB.addMeal({
-          meal_date: currentDate,
-          slot: window.CaloApp ? window.CaloApp.guessDefaultSlot() : "Kolacja",
-          meal_name: meal.meal_name,
-          total_weight_g: meal.total_weight_g,
-          kcal: meal.kcal,
-          protein_g: meal.protein_g,
-          fat_g: meal.fat_g,
-          carbs_g: meal.carbs_g,
-          confidence: "wysoka",
-          notes: meal.why_it_fits || "Zaproponowane przez Asystenta Domknij makro",
-          ingredients: meal.ingredients || [],
-          photo_data_url: null,
-        });
-        closeMacroCloserModal();
-        if (window.CaloApp) await window.CaloApp.refreshDay();
-        toast(`Dodano „${meal.meal_name}” (${Math.round(meal.kcal)} kcal)`);
+      const addBtn = card.querySelector('[data-act="add"]');
+      addBtn.onclick = async () => {
+        if (addBtn.disabled) return;
+        addBtn.disabled = true;
+        try {
+          const currentDate = window.CaloApp ? window.CaloApp.getCurrentDate() : CaloDB.getLocalTodayIso();
+          await CaloDB.addMeal({
+            meal_date: currentDate,
+            slot: window.CaloApp ? window.CaloApp.guessDefaultSlot() : "Kolacja",
+            meal_name: meal.meal_name,
+            total_weight_g: meal.total_weight_g,
+            kcal: meal.kcal,
+            protein_g: meal.protein_g,
+            fat_g: meal.fat_g,
+            carbs_g: meal.carbs_g,
+            confidence: "wysoka",
+            notes: meal.why_it_fits || "Zaproponowane przez Asystenta Domknij makro",
+            ingredients: meal.ingredients || [],
+            photo_data_url: null,
+          });
+          closeMacroCloserModal();
+          if (window.CaloApp) await window.CaloApp.refreshDay();
+          toast(`Dodano „${meal.meal_name}” (${Math.round(meal.kcal)} kcal)`);
+        } finally {
+          addBtn.disabled = false;
+        }
       };
 
       card.querySelector('[data-act="edit"]').onclick = () => {
@@ -616,11 +651,9 @@
   // E. EVENT BINDINGS & LIFECYCLE HOOKS
   // =========================================================
   function bindProEvents() {
-    // Today Pro Strip
     $("btnTodayWeight").onclick = openWeightModal;
     $("btnOpenMacroCloser").onclick = openMacroCloserModal;
 
-    // Weight modal
     $("weightModalCloseBtn").onclick = closeWeightModal;
     $("weightModalBackdrop").onclick = closeWeightModal;
     $("btnWeightModalSave").onclick = saveWeightFromModal;
@@ -642,7 +675,6 @@
       }
     });
 
-    // History weight card controls
     document.querySelectorAll(".weight-range-btn").forEach((btn) => {
       btn.onclick = () => {
         proState.weightDays = Number(btn.dataset.days) || 14;
@@ -654,7 +686,6 @@
       if (e.key === "Enter") saveInlineHistoryWeight();
     });
 
-    // Macro closer modal
     $("macroCloserCloseBtn").onclick = closeMacroCloserModal;
     $("macroCloserBackdrop").onclick = closeMacroCloserModal;
     $("btnRunMacroCloser").onclick = runMacroCloser;

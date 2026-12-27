@@ -7,12 +7,14 @@
   const STORE_SETTINGS = "settings";
   const STORE_PRODUCTS = "products";
   const STORE_WEIGHTS = "weights";
+  const MAX_FAVORITE_PRODUCTS = 50;
 
   const DEFAULT_SETTINGS = {
     gemini_api_key: "",
     gemini_model: "gemini-3.8-flash",
     auto_retry_enabled: true,
     fallback_model: "gemini-3.5-flash-lite",
+    macro_search_grounding: true,
     daily_kcal: 2200,
     daily_protein_g: 180,
     daily_fat_g: 70,
@@ -35,7 +37,12 @@
     "photo_retention_days",
     "ai_usage_count",
   ]);
-  const BOOL_KEYS = new Set(["save_photos", "auto_retry_enabled", "voice_auto_send"]);
+  const BOOL_KEYS = new Set([
+    "save_photos",
+    "auto_retry_enabled",
+    "voice_auto_send",
+    "macro_search_grounding",
+  ]);
 
   let dbPromise = null;
 
@@ -67,8 +74,21 @@
           db.createObjectStore(STORE_WEIGHTS, { keyPath: "date" });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error("Nie udało się otworzyć bazy IndexedDB."));
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error || new Error("Nie udało się otworzyć bazy IndexedDB."));
+      };
     });
     return dbPromise;
   }
@@ -77,7 +97,14 @@
     return openDb().then(
       (db) =>
         new Promise((resolve, reject) => {
-          const tx = db.transaction(storeName, mode);
+          let tx;
+          try {
+            tx = db.transaction(storeName, mode);
+          } catch (err) {
+            dbPromise = null;
+            reject(err);
+            return;
+          }
           const store = tx.objectStore(storeName);
           let result;
           try {
@@ -97,18 +124,26 @@
     );
   }
 
-  function round1(val) {
+  function parseNum(val) {
+    if (typeof val === "string") {
+      val = val.replace(",", ".").trim();
+    }
     const n = Number(val);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function round1(val) {
+    const n = parseNum(val);
     if (!Number.isFinite(n) || n < 0) return 0;
     return Math.round(n * 10) / 10;
   }
 
+  function formatIsoFromDate(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
   function getLocalTodayIso() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
+    return formatIsoFromDate(new Date());
   }
 
   function getLocalTimeHm() {
@@ -125,8 +160,17 @@
         day: "2-digit",
       }).format(new Date());
     } catch {
-      return new Date().toISOString().slice(0, 10);
+      return getLocalTodayIso();
     }
+  }
+
+  function isQuotaError(err) {
+    return Boolean(
+      err &&
+        (err.name === "QuotaExceededError" ||
+          err.code === 22 ||
+          /quota/i.test(String(err.message || "")))
+    );
   }
 
   // ---------- SETTINGS ----------
@@ -148,7 +192,7 @@
       if (Object.prototype.hasOwnProperty.call(updates, key)) {
         let val = updates[key];
         if (INT_KEYS.has(key)) {
-          val = Math.max(0, Math.round(Number(val) || 0));
+          val = Math.max(0, Math.round(parseNum(val)));
         } else if (BOOL_KEYS.has(key)) {
           val = Boolean(val);
         } else {
@@ -226,10 +270,30 @@
     return meal;
   }
 
+  function mealFingerprint(m) {
+    return [
+      String(m.meal_date || "").trim(),
+      String(m.meal_time || "").trim(),
+      String(m.slot || "").trim().toLowerCase(),
+      String(m.meal_name || "").trim().toLowerCase(),
+      Math.round(parseNum(m.kcal)),
+      round1(m.protein_g),
+    ].join("|");
+  }
+
   async function addMeal(data) {
     const meal = sanitizeMeal(data);
-    const id = await runTx(STORE_MEALS, "readwrite", (store) => store.add(meal));
-    return { ...meal, id };
+    try {
+      const id = await runTx(STORE_MEALS, "readwrite", (store) => store.add(meal));
+      return { ...meal, id, photo_dropped_for_quota: false };
+    } catch (err) {
+      if (isQuotaError(err) && meal.photo_data_url) {
+        const slimMeal = { ...meal, photo_data_url: null };
+        const id = await runTx(STORE_MEALS, "readwrite", (store) => store.add(slimMeal));
+        return { ...slimMeal, id, photo_dropped_for_quota: true };
+      }
+      throw err;
+    }
   }
 
   async function getMeal(id) {
@@ -240,8 +304,17 @@
     const existing = await getMeal(id);
     if (!existing) throw new Error("Nie znaleziono posiłku do aktualizacji.");
     const updated = sanitizeMeal(data, existing);
-    await runTx(STORE_MEALS, "readwrite", (store) => store.put(updated));
-    return updated;
+    try {
+      await runTx(STORE_MEALS, "readwrite", (store) => store.put(updated));
+      return { ...updated, photo_dropped_for_quota: false };
+    } catch (err) {
+      if (isQuotaError(err) && updated.photo_data_url) {
+        const slim = { ...updated, photo_data_url: null };
+        await runTx(STORE_MEALS, "readwrite", (store) => store.put(slim));
+        return { ...slim, photo_dropped_for_quota: true };
+      }
+      throw err;
+    }
   }
 
   async function deleteMeal(id) {
@@ -292,7 +365,7 @@
     const cutoff = new Date();
     cutoff.setHours(12, 0, 0, 0);
     cutoff.setDate(cutoff.getDate() - days);
-    const cutoffIso = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}-${String(cutoff.getDate()).padStart(2, "0")}`;
+    const cutoffIso = formatIsoFromDate(cutoff);
 
     const all = await getAllMeals();
     const toClean = all.filter((m) => m.photo_data_url && m.meal_date && m.meal_date < cutoffIso);
@@ -354,7 +427,7 @@
     for (let i = days - 1; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(today.getDate() - i);
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const iso = formatIsoFromDate(d);
       timeline.push(
         byDate[iso] || { meal_date: iso, kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0, meal_count: 0 }
       );
@@ -373,7 +446,7 @@
     return { timeline, recent_meals: recentMeals };
   }
 
-  // ---------- FAVORITE / STAPLE PRODUCTS ----------
+  // ---------- FAVORITE / STAPLE PRODUCTS (UP TO 50) ----------
   function sanitizeProduct(data, existing = null) {
     const name = String(data.name ?? existing?.name ?? "").trim() || "Produkt";
     const unitType = (data.unit_type || existing?.unit_type) === "piece" ? "piece" : "g";
@@ -382,7 +455,7 @@
         ? "g"
         : String(data.unit_label ?? existing?.unit_label ?? "szt.").trim() || "szt.";
 
-    const defaultAmountRaw = Number(data.default_amount ?? existing?.default_amount);
+    const defaultAmountRaw = parseNum(data.default_amount ?? existing?.default_amount);
     const defaultAmount =
       Number.isFinite(defaultAmountRaw) && defaultAmountRaw > 0
         ? round1(defaultAmountRaw)
@@ -390,7 +463,7 @@
         ? 100
         : 1;
 
-    const unitWeightRaw = Number(data.unit_weight_g ?? existing?.unit_weight_g);
+    const unitWeightRaw = parseNum(data.unit_weight_g ?? existing?.unit_weight_g);
     const unitWeightG =
       unitType === "g"
         ? 100
@@ -411,7 +484,7 @@
       name_lower: name.toLowerCase(),
       brand: String(data.brand ?? existing?.brand ?? "").trim(),
       barcode,
-      unit_type: unitType, // "g" (makro na 100 g) | "piece" (makro na 1 szt./porcję)
+      unit_type: unitType,
       unit_label: unitLabel,
       unit_weight_g: unitWeightG,
       default_amount: defaultAmount,
@@ -430,11 +503,8 @@
     return prod;
   }
 
-  /**
-   * Oblicza makroskładniki produktu dla podanej ilości (gramów albo sztuk/porcji).
-   */
   function computeProductMacros(product, amount) {
-    const qty = Math.max(0, Number(amount) || 0);
+    const qty = Math.max(0, parseNum(amount));
     const factor = product.unit_type === "piece" ? qty : qty / 100;
     const totalWeightG =
       product.unit_type === "piece"
@@ -476,7 +546,23 @@
   }
 
   async function addProduct(data) {
+    const existingAll = await getProducts();
     const prod = sanitizeProduct(data);
+
+    // Jeśli produkt z tym samym kodem EAN już istnieje — zaktualizuj go zamiast dublować slot
+    if (prod.barcode) {
+      const dupEan = existingAll.find((p) => p.barcode && p.barcode === prod.barcode);
+      if (dupEan) {
+        return updateProduct(dupEan.id, prod);
+      }
+    }
+
+    if (existingAll.length >= MAX_FAVORITE_PRODUCTS) {
+      throw new Error(
+        `Osiągnięto limit ${MAX_FAVORITE_PRODUCTS} ulubionych produktów. Usuń nieużywany produkt w zakładce Produkty, aby dodać nowy.`
+      );
+    }
+
     const id = await runTx(STORE_PRODUCTS, "readwrite", (store) => store.add(prod));
     return { ...prod, id };
   }
@@ -505,16 +591,7 @@
     return updated;
   }
 
-  
   // ---------- BODY WEIGHT TRACKER ----------
-  function parseIsoLocalNoon(isoDate) {
-    return new Date(`${isoDate}T12:00:00`);
-  }
-
-  function formatIsoFromDate(d) {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  }
-
   async function setWeight(dateIso, weightKg, note = "") {
     const cleanDate = String(dateIso || getLocalTodayIso()).trim();
     const kg = round1(weightKg);
@@ -549,9 +626,6 @@
       .sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  /**
-   * Zestawia codzienne pomiary wagi, 7-dniową średnią kroczącą (MA7) oraz kalorie z ostatnich `days` dni.
-   */
   async function getWeightAnalytics(days = 14) {
     const safeDays = Math.min(90, Math.max(7, Math.round(Number(days) || 14)));
     const [allWeights, allMeals] = await Promise.all([getAllWeights(), getAllMeals()]);
@@ -643,7 +717,7 @@
     };
   }
 
-  // ---------- BACKUP ----------
+  // ---------- SAFE DEDUPLICATING BACKUP ----------
   async function exportBackupJson() {
     const [settings, meals, products, weights] = await Promise.all([
       getSettings(),
@@ -651,11 +725,18 @@
       getProducts(),
       getAllWeights(),
     ]);
+    // Nigdy nie eksportuj klucza API ani hasha PIN-u
     const safeSettings = { ...settings, gemini_api_key: "", pin_hash: "" };
     return {
       app: "CaloVision PWA",
-      version: 5,
+      schema_version: 6,
+      version: 6,
       exported_at: new Date().toISOString(),
+      counts: {
+        meals: meals.length,
+        products: products.length,
+        weights: weights.length,
+      },
       settings: safeSettings,
       meals,
       products,
@@ -663,33 +744,66 @@
     };
   }
 
-  async function importBackupJson(backupObj) {
-    if (!backupObj || !Array.isArray(backupObj.meals)) {
-      throw new Error("Nieprawidłowy plik kopii zapasowej JSON.");
+  function validateBackupObject(backupObj) {
+    if (!backupObj || typeof backupObj !== "object") {
+      throw new Error("Plik nie zawiera poprawnego obiektu JSON.");
     }
+    if (!Array.isArray(backupObj.meals)) {
+      throw new Error("Nieprawidłowy plik kopii zapasowej (brak tablicy 'meals').");
+    }
+    return {
+      mealsCount: backupObj.meals.length,
+      productsCount: Array.isArray(backupObj.products) ? backupObj.products.length : 0,
+      weightsCount: Array.isArray(backupObj.weights) ? backupObj.weights.length : 0,
+      exportedAt: backupObj.exported_at || "",
+    };
+  }
+
+  async function importBackupJson(backupObj) {
+    validateBackupObject(backupObj);
+
+    const existingMeals = await getAllMeals();
+    const existingMealKeys = new Set(existingMeals.map(mealFingerprint));
+
     let importedMeals = 0;
+    let skippedMeals = 0;
     for (const m of backupObj.meals) {
+      if (!m || typeof m !== "object") continue;
+      const fp = mealFingerprint(m);
+      if (existingMealKeys.has(fp)) {
+        skippedMeals += 1;
+        continue;
+      }
       const copy = { ...m };
       delete copy.id;
       await addMeal(copy);
+      existingMealKeys.add(fp);
       importedMeals += 1;
     }
 
     let importedProducts = 0;
+    let skippedProducts = 0;
     if (Array.isArray(backupObj.products)) {
       const existingProds = await getProducts();
       const existingKeys = new Set(
         existingProds.map((p) => (p.barcode ? `ean:${p.barcode}` : `name:${p.name_lower}`))
       );
+      let currentTotal = existingProds.length;
+
       for (const p of backupObj.products) {
+        if (!p || typeof p !== "object") continue;
         const key = p.barcode
           ? `ean:${String(p.barcode).trim()}`
           : `name:${String(p.name || "").trim().toLowerCase()}`;
-        if (existingKeys.has(key)) continue;
+        if (existingKeys.has(key) || currentTotal >= MAX_FAVORITE_PRODUCTS) {
+          skippedProducts += 1;
+          continue;
+        }
         const copy = { ...p };
         delete copy.id;
         await addProduct(copy);
         existingKeys.add(key);
+        currentTotal += 1;
         importedProducts += 1;
       }
     }
@@ -697,9 +811,9 @@
     let importedWeights = 0;
     if (Array.isArray(backupObj.weights)) {
       for (const w of backupObj.weights) {
-        if (w && w.date && Number.isFinite(Number(w.weight_kg))) {
+        if (w && w.date && Number.isFinite(parseNum(w.weight_kg))) {
           try {
-            await setWeight(w.date, Number(w.weight_kg), w.note || "");
+            await setWeight(w.date, parseNum(w.weight_kg), w.note || "");
             importedWeights += 1;
           } catch {}
         }
@@ -714,7 +828,14 @@
       delete s.ai_usage_count;
       await saveSettings(s);
     }
-    return { meals: importedMeals, products: importedProducts, weights: importedWeights };
+
+    return {
+      meals: importedMeals,
+      meals_skipped: skippedMeals,
+      products: importedProducts,
+      products_skipped: skippedProducts,
+      weights: importedWeights,
+    };
   }
 
   async function estimateStorageUsage() {
@@ -730,6 +851,7 @@
   }
 
   global.CaloDB = {
+    MAX_FAVORITE_PRODUCTS,
     DEFAULT_SETTINGS,
     getLocalTodayIso,
     getLocalTimeHm,
@@ -762,6 +884,7 @@
     getAllWeights,
     getWeightAnalytics,
     exportBackupJson,
+    validateBackupObject,
     importBackupJson,
     estimateStorageUsage,
   };

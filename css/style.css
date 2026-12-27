@@ -1315,3 +1315,60 @@ input:focus, select:focus, textarea:focus { border-color: var(--cyan); }
     grid-column: span 2;
   }
 }
+
+
+/* ==================== V5 ADDITIONS (PAKET DOKŁADNOŚĆ I STABILNOŚĆ) ==================== */
+.update-banner {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 16px;
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.22), rgba(6, 182, 212, 0.22));
+  border-bottom: 1px solid rgba(34, 197, 94, 0.5);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #dcfce7;
+}
+
+.grounding-box {
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  border-radius: 12px;
+  padding: 8px 11px;
+  font-size: 0.77rem;
+  color: #bae6fd;
+  line-height: 1.4;
+}
+
+.grounding-links {
+  margin-top: 4px;
+  font-size: 0.73rem;
+  word-break: break-word;
+}
+
+.grounding-links a {
+  color: #7dd3fc;
+  text-decoration: underline;
+}
+
+.sug-ing-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.sug-ing-vals {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.sug-ing-kcal {
+  color: var(--primary);
+  font-weight: 700;
+  font-size: 0.74rem;
+}

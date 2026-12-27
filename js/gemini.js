@@ -17,7 +17,7 @@ Zasady działania:
 1. Zawsze odpowiadaj wyłącznie po polsku w ścisłym formacie JSON.
 2. Jeśli na zdjęciu widać etykietę wartości odżywczych lub pudełko cateringowe z podanym makro/kcal, odczytaj dokładne liczby z etykiety (zwracając uwagę, czy wartości są na 100 g czy na całe opakowanie/porcję).
 3. Jeśli na zdjęciu jest gotowe danie na talerzu, oszacuj realistyczną wagę każdego składnika w gramach, uwzględniając wielkość talerza, sztućców oraz prawdopodobny tłuszcz do smażenia lub sosy.
-4. Suma kalorii i makroskładników składników z listy "ingredients" musi być spójna z polami "kcal", "protein_g", "fat_g", "carbs_g" oraz "total_weight_g".
+4. Dla każdego składnika upewnij się, że kcal zgadzają się ze wzorem (4*B + 9*T + 4*W), a suma listy "ingredients" jest dokładnie równa polom głównym ("kcal", "protein_g", "fat_g", "carbs_g", "total_weight_g").
 5. Pole "confidence" musi mieć jedną z wartości: "wysoka", "srednia" lub "niska".
 6. W polu "notes" napisz jedno zwięzłe zdanie o kluczowych założeniach (np. "Założono 1 łyżkę oliwy do smażenia" lub "Odczytano bezpośrednio z etykiety").`;
 
@@ -31,6 +31,17 @@ Zasady działania:
    - Jeśli nie widać masy netto i użytkownik nie podał wagi — podaj wartości dla 100 g i wyraźnie napisz to w "notes".
 4. W liście "ingredients" wpisz 1 główną pozycję odpowiadającą temu produktowi/daniu (z dokładną wagą i makro), aby użytkownik mógł łatwo zmienić gramaturę proporcjonalnie.
 5. Ustaw "confidence" na "wysoka", jeśli liczby na etykiecie są czytelne. W "notes" zanotuj krótko źródło (np. "Odczyt z etykiety: całe opakowanie 250 g" lub "Odczyt z pudełka cateringowego").`;
+
+  const MACRO_CLOSER_SYSTEM_PROMPT = `Jesteś precyzyjnym dietetykiem sportowym pomagającym użytkownikowi domknąć dzienne zapotrzebowanie na kalorie i makroskładniki.
+Zasady działania:
+1. Zawsze odpowiadaj wyłącznie po polsku w ścisłym, poprawnym formacie JSON (bez dodatkowego tekstu przed ani po obiekcie JSON).
+2. Jeśli użytkownik podaje konkretny produkt markowy lub gotowiec ze sklepu (np. z Żabki, Lidla, Biedronki, Netto, restauracji), sprawdź w wyszukiwarce Google jego prawdziwą gramaturę, kaloryczność oraz makroskładniki (B/T/W) na opakowanie i 100 g zanim ułożysz posiłek! Nigdy nie zaniżaj kalorii gotowych kanapek ani sosów.
+3. Zaproponuj dokładnie 3 szybkie, proste i realistyczne posiłki (lub przekąski), dopasowane do pozostałego budżetu kalorii i białka użytkownika. Jeśli użytkownik wspomniał konkretny produkt (np. kanapkę), uwzględnij go w co najmniej 1–2 propozycjach z prawdziwym makro i dobierz dodatki tak, aby sensownie domknąć białko.
+4. Jeśli użytkownik ma zapisane "Ulubione produkty", chętnie wykorzystuj je z ich dokładnymi wartościami z listy.
+5. BARDZO WAŻNE — SPÓJNOŚĆ MATEMATYCZNA:
+   - Dla KAŻDEGO pojedynczego składnika w "ingredients" podaj prawdziwe "weight_g", "kcal", "protein_g", "fat_g", "carbs_g" zgodne ze wzorem 4*B + 9*T + 4*W.
+   - Pola główne posiłku ("total_weight_g", "kcal", "protein_g", "fat_g", "carbs_g") MUSZĄ być dokładną sumą składników z "ingredients".
+6. Jeśli pozostało bardzo mało kalorii (np. poniżej 150 kcal) lub jest nadwyżka, zaproponuj lekkie warianty wysokobiałkowe/niskokaloryczne i zaznacz to w "summary".`;
 
   const MEAL_RESPONSE_SCHEMA = {
     type: "OBJECT",
@@ -72,6 +83,56 @@ Zasady działania:
     ],
   };
 
+  const MACRO_SUGGESTIONS_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+      summary: { type: "STRING", description: "Krótkie jednozdaniowe podsumowanie pozostałego budżetu makro" },
+      suggestions: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            meal_name: { type: "STRING" },
+            prep_time_min: { type: "NUMBER" },
+            why_it_fits: { type: "STRING" },
+            total_weight_g: { type: "NUMBER" },
+            kcal: { type: "NUMBER" },
+            protein_g: { type: "NUMBER" },
+            fat_g: { type: "NUMBER" },
+            carbs_g: { type: "NUMBER" },
+            ingredients: {
+              type: "ARRAY",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  name: { type: "STRING" },
+                  weight_g: { type: "NUMBER" },
+                  kcal: { type: "NUMBER" },
+                  protein_g: { type: "NUMBER" },
+                  fat_g: { type: "NUMBER" },
+                  carbs_g: { type: "NUMBER" },
+                },
+                required: ["name", "weight_g", "kcal", "protein_g", "fat_g", "carbs_g"],
+              },
+            },
+          },
+          required: [
+            "meal_name",
+            "prep_time_min",
+            "why_it_fits",
+            "total_weight_g",
+            "kcal",
+            "protein_g",
+            "fat_g",
+            "carbs_g",
+            "ingredients",
+          ],
+        },
+      },
+    },
+    required: ["summary", "suggestions"],
+  };
+
   function round1(val) {
     const n = Number(val);
     if (!Number.isFinite(n) || n < 0) return 0;
@@ -107,6 +168,33 @@ Zasady działania:
     throw new Error(`Model zwrócił pustą odpowiedź (finishReason: ${finish}).`);
   }
 
+  function extractGroundingSources(apiResponse) {
+    const meta = apiResponse?.candidates?.[0]?.groundingMetadata;
+    if (!meta) return { used: false, queries: [], sources: [] };
+
+    const queries = Array.isArray(meta.webSearchQueries)
+      ? meta.webSearchQueries.filter((q) => typeof q === "string" && q.trim())
+      : [];
+
+    const chunks = Array.isArray(meta.groundingChunks) ? meta.groundingChunks : [];
+    const seen = new Set();
+    const sources = [];
+    chunks.forEach((ch) => {
+      const web = ch?.web;
+      if (!web || !web.uri) return;
+      const title = String(web.title || "").trim() || web.uri;
+      if (seen.has(title)) return;
+      seen.add(title);
+      sources.push({ title, uri: web.uri });
+    });
+
+    return {
+      used: queries.length > 0 || sources.length > 0,
+      queries,
+      sources: sources.slice(0, 5),
+    };
+  }
+
   function parseJsonRobust(rawText) {
     let text = String(rawText || "").trim();
     const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
@@ -125,39 +213,84 @@ Zasady działania:
     }
   }
 
+  /**
+   * Ścisła matematyczna normalizacja posiłku:
+   * - sprawdza energetykę pojedynczego składnika (4*B + 9*T + 4*W),
+   * - gdy istnieje lista składników, ZAWSZE wylicza sumę posiłku ze składników (eliminuje rozjazdy AI).
+   */
   function normalizeAnalysis(raw) {
     const confRaw = String(raw?.confidence || "srednia").toLowerCase().trim();
     let confidence = "srednia";
     if (confRaw.includes("wysok")) confidence = "wysoka";
     else if (confRaw.includes("nisk")) confidence = "niska";
 
+    let anyIngredientAdjusted = false;
     const ingredients = Array.isArray(raw?.ingredients)
-      ? raw.ingredients.map((ing) => ({
-          name: String(ing?.name || "Składnik").trim() || "Składnik",
-          weight_g: round1(ing?.weight_g),
-          kcal: round1(ing?.kcal),
-          protein_g: round1(ing?.protein_g),
-          fat_g: round1(ing?.fat_g),
-          carbs_g: round1(ing?.carbs_g),
-        }))
+      ? raw.ingredients.map((ing) => {
+          const weight_g = round1(ing?.weight_g);
+          const protein_g = round1(ing?.protein_g);
+          const fat_g = round1(ing?.fat_g);
+          const carbs_g = round1(ing?.carbs_g);
+          let kcal = round1(ing?.kcal);
+
+          const atwater = round1(protein_g * 4 + fat_g * 9 + carbs_g * 4);
+          if (kcal === 0 && atwater > 0) {
+            kcal = atwater;
+            anyIngredientAdjusted = true;
+          } else if (
+            atwater > 0 &&
+            Math.abs(kcal - atwater) > 45 &&
+            Math.abs(kcal - atwater) / atwater > 0.35
+          ) {
+            // Skoryguj skrajną halucynację kcal dla składnika (np. B:25 T:15 W:40 opisane jako 120 kcal)
+            kcal = atwater;
+            anyIngredientAdjusted = true;
+          }
+
+          return {
+            name: String(ing?.name || "Składnik").trim() || "Składnik",
+            weight_g,
+            kcal,
+            protein_g,
+            fat_g,
+            carbs_g,
+          };
+        })
       : [];
 
+    const hasIngredients = ingredients.length > 0;
+    const sumW = round1(ingredients.reduce((s, i) => s + i.weight_g, 0));
     const sumKcal = round1(ingredients.reduce((s, i) => s + i.kcal, 0));
     const sumP = round1(ingredients.reduce((s, i) => s + i.protein_g, 0));
     const sumF = round1(ingredients.reduce((s, i) => s + i.fat_g, 0));
     const sumC = round1(ingredients.reduce((s, i) => s + i.carbs_g, 0));
-    const sumW = round1(ingredients.reduce((s, i) => s + i.weight_g, 0));
+
+    const rawKcal = round1(raw?.kcal);
+    const rawP = round1(raw?.protein_g);
+    const rawF = round1(raw?.fat_g);
+    const rawC = round1(raw?.carbs_g);
+    const rawW = round1(raw?.total_weight_g);
+
+    const finalKcal = hasIngredients && sumKcal > 0 ? sumKcal : rawKcal || round1(rawP * 4 + rawF * 9 + rawC * 4);
+    const finalP = hasIngredients && (sumP > 0 || sumKcal > 0) ? sumP : rawP;
+    const finalF = hasIngredients && (sumF > 0 || sumKcal > 0) ? sumF : rawF;
+    const finalC = hasIngredients && (sumC > 0 || sumKcal > 0) ? sumC : rawC;
+    const finalW = hasIngredients && sumW > 0 ? sumW : rawW;
+
+    const totalsRecalculated =
+      anyIngredientAdjusted || (hasIngredients && rawKcal > 0 && Math.abs(finalKcal - rawKcal) >= 15);
 
     return {
       meal_name: String(raw?.meal_name || "Posiłek").trim() || "Posiłek",
-      total_weight_g: round1(raw?.total_weight_g) || sumW,
-      kcal: round1(raw?.kcal) || sumKcal,
-      protein_g: round1(raw?.protein_g) || sumP,
-      fat_g: round1(raw?.fat_g) || sumF,
-      carbs_g: round1(raw?.carbs_g) || sumC,
+      total_weight_g: finalW,
+      kcal: finalKcal,
+      protein_g: finalP,
+      fat_g: finalF,
+      carbs_g: finalC,
       confidence,
       notes: String(raw?.notes || "").trim(),
       ingredients,
+      totals_recalculated: totalsRecalculated,
     };
   }
 
@@ -183,12 +316,10 @@ Zasady działania:
 
   function isRetryableError(err) {
     if (!err) return false;
-    // Never retry invalid API key or permission errors
     if (err.status === 401 || err.status === 403) return false;
     if (err.status === 400 && /api key|API_KEY_INVALID/i.test(err.rawMessage || err.message || "")) {
       return false;
     }
-    // Retry on overload/server/rate-limit/model-not-found/network/timeout
     if (err.isTimeout || err.isNetwork) return true;
     return [404, 408, 429, 500, 502, 503, 504].includes(Number(err.status));
   }
@@ -361,7 +492,6 @@ Zasady działania:
       if (typeof onRequestSent === "function") onRequestSent();
     };
 
-    // --- Próba 1: model główny ---
     emitStatus(
       mode === "label"
         ? `Odczyt etykiety (${primary})...`
@@ -386,7 +516,6 @@ Zasady działania:
         throw firstErr;
       }
 
-      // --- Próba 2: od razu po 1 nieudanej próbie przełącz na model zapasowy ---
       const reasonTag = firstErr.status
         ? `błąd ${firstErr.status}`
         : firstErr.isTimeout
@@ -426,70 +555,7 @@ Zasady działania:
     }
   }
 
-
-  const MACRO_CLOSER_SYSTEM_PROMPT = `Jesteś praktycznym dietetykiem sportowym pomagającym użytkownikowi domknąć dzienne zapotrzebowanie na kalorie i makroskładniki.
-Zasady działania:
-1. Zawsze odpowiadaj wyłącznie po polsku w ścisłym formacie JSON.
-2. Zaproponuj dokładnie 3 szybkie, proste i realistyczne posiłki (lub przekąski), które jak najdokładniej trafiają w pozostały budżet kalorii oraz białka użytkownika (tolerancja ok. ±10% kcal i trafienie jak najbliżej brakującego białka, bez zbędnego przekraczania tłuszczu).
-3. Jeśli użytkownik ma zapisane "Ulubione produkty", chętnie wykorzystuj je w propozycjach (wraz z realistycznymi gramaturami).
-4. Każdy posiłek musi mieć:
-   - krótką, konkretną nazwę ("meal_name"),
-   - szacowany czas przygotowania w minutach ("prep_time_min"),
-   - jedno zwięzłe zdanie wyjaśniające dopasowanie i sposób przygotowania ("why_it_fits"),
-   - dokładną listę składników z gramaturą i makroskładnikami ("ingredients"), których suma jest spójna z polami głównymi ("total_weight_g", "kcal", "protein_g", "fat_g", "carbs_g").
-5. Jeśli użytkownik ma bardzo mało pozostałych kalorii (np. poniżej 150 kcal) lub lekką nadwyżkę, zaproponuj lekkie warianty wysokobiałkowe/niskokaloryczne (np. sam izolat białka na wodzie, chudy twaróg/skyr, lekką przekąskę) i zaznacz to w "summary".`;
-
-  const MACRO_SUGGESTIONS_SCHEMA = {
-    type: "OBJECT",
-    properties: {
-      summary: { type: "STRING", description: "Krótkie jednozdaniowe podsumowanie pozostałego budżetu makro" },
-      suggestions: {
-        type: "ARRAY",
-        items: {
-          type: "OBJECT",
-          properties: {
-            meal_name: { type: "STRING" },
-            prep_time_min: { type: "NUMBER" },
-            why_it_fits: { type: "STRING" },
-            total_weight_g: { type: "NUMBER" },
-            kcal: { type: "NUMBER" },
-            protein_g: { type: "NUMBER" },
-            fat_g: { type: "NUMBER" },
-            carbs_g: { type: "NUMBER" },
-            ingredients: {
-              type: "ARRAY",
-              items: {
-                type: "OBJECT",
-                properties: {
-                  name: { type: "STRING" },
-                  weight_g: { type: "NUMBER" },
-                  kcal: { type: "NUMBER" },
-                  protein_g: { type: "NUMBER" },
-                  fat_g: { type: "NUMBER" },
-                  carbs_g: { type: "NUMBER" },
-                },
-                required: ["name", "weight_g", "kcal", "protein_g", "fat_g", "carbs_g"],
-              },
-            },
-          },
-          required: [
-            "meal_name",
-            "prep_time_min",
-            "why_it_fits",
-            "total_weight_g",
-            "kcal",
-            "protein_g",
-            "fat_g",
-            "carbs_g",
-            "ingredients",
-          ],
-        },
-      },
-    },
-    required: ["summary", "suggestions"],
-  };
-
-  function normalizeMacroSuggestions(raw) {
+  function normalizeMacroSuggestions(raw, groundingInfo = null) {
     const list = Array.isArray(raw?.suggestions) ? raw.suggestions : [];
     const normalized = list.slice(0, 3).map((item) => {
       const base = normalizeAnalysis({
@@ -517,36 +583,77 @@ Zasady działania:
     return {
       summary: String(raw?.summary || "").trim(),
       suggestions: normalized,
+      grounding: groundingInfo || { used: false, queries: [], sources: [] },
     };
   }
 
-  async function executeSingleModelMacroSuggestions({ apiKey, modelName, systemText, promptText }) {
-    const buildPayload = (useSchema) => {
-      const text = useSchema
-        ? promptText
-        : promptText +
-          '\n\nZwróć wyłącznie czysty obiekt JSON: {"summary": string, "suggestions": [{"meal_name": string, "prep_time_min": number, "why_it_fits": string, "total_weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number, "ingredients": [{"name": string, "weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number}]}]}.';
+  /**
+   * Wywołanie pojedynczego modelu dla "Domknij makro" z opcjonalnym Google Search Grounding
+   * oraz bezpiecznym fallbackiem do trybu Schema JSON, gdy model odrzuci narzędzie wyszukiwania (HTTP 400).
+   */
+  async function executeSingleModelMacroSuggestions({
+    apiKey,
+    modelName,
+    systemText,
+    promptText,
+    useSearchGrounding = true,
+  }) {
+    const jsonFormatHint =
+      '\n\nZwróć WYŁĄCZNIE poprawny obiekt JSON (bez tekstu przed ani po) o strukturze: {"summary": string, "suggestions": [{"meal_name": string, "prep_time_min": number, "why_it_fits": string, "total_weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number, "ingredients": [{"name": string, "weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number}]}]}.';
 
+    const buildStandardPayload = (useSchema) => {
       const genConfig = {
         responseMimeType: "application/json",
-        temperature: 0.45,
+        temperature: 0.35,
       };
       if (useSchema) {
         genConfig.responseSchema = MACRO_SUGGESTIONS_SCHEMA;
       }
       return {
         system_instruction: { parts: [{ text: systemText }] },
-        contents: [{ role: "user", parts: [{ text }] }],
+        contents: [{ role: "user", parts: [{ text: useSchema ? promptText : promptText + jsonFormatHint }] }],
         generationConfig: genConfig,
       };
     };
 
+    if (useSearchGrounding) {
+      // Uwaga: połączenie tools:[{google_search:{}}] z responseMimeType:"application/json" zwraca 400 na części modeli,
+      // dlatego w trybie Search Grounding wymuszamy JSON promptem i parsujemy odpornie przez parseJsonRobust().
+      const searchPayload = {
+        system_instruction: { parts: [{ text: systemText }] },
+        contents: [{ role: "user", parts: [{ text: promptText + jsonFormatHint }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: {
+          temperature: 0.3,
+        },
+      };
+
+      try {
+        const searchResp = await callGenerateContent(apiKey, modelName, searchPayload, 55000);
+        const visibleText = extractVisibleText(searchResp);
+        const parsed = parseJsonRobust(visibleText);
+        const grounding = extractGroundingSources(searchResp);
+        return normalizeMacroSuggestions(parsed, grounding);
+      } catch (searchErr) {
+        // Błędy klucza/sieci/503/429 propagujemy dalej (np. do auto-retry na zapasowy model),
+        // natomiast 400 (brak wsparcia google_search na danym modelu) lub błąd parsowania JSON -> fallback bez Search
+        const isInvalidKey =
+          searchErr.status === 401 ||
+          searchErr.status === 403 ||
+          (searchErr.status === 400 && /api key|API_KEY_INVALID/i.test(searchErr.rawMessage || ""));
+        if (isInvalidKey || isRetryableError(searchErr)) {
+          throw searchErr;
+        }
+        // Fallback na ten sam model bez narzędzia google_search
+      }
+    }
+
     let response;
     try {
-      response = await callGenerateContent(apiKey, modelName, buildPayload(true));
+      response = await callGenerateContent(apiKey, modelName, buildStandardPayload(true));
     } catch (err) {
       if (err.status === 400 && !/api key|API_KEY_INVALID/i.test(err.rawMessage || "")) {
-        response = await callGenerateContent(apiKey, modelName, buildPayload(false));
+        response = await callGenerateContent(apiKey, modelName, buildStandardPayload(false));
       } else {
         throw err;
       }
@@ -554,7 +661,7 @@ Zasady działania:
 
     const visibleText = extractVisibleText(response);
     const parsed = parseJsonRobust(visibleText);
-    return normalizeMacroSuggestions(parsed);
+    return normalizeMacroSuggestions(parsed, { used: false, queries: [], sources: [] });
   }
 
   async function suggestMacroMeals({
@@ -562,6 +669,7 @@ Zasady działania:
     modelName,
     autoRetryEnabled = true,
     fallbackModel = "gemini-3.5-flash-lite",
+    useSearchGrounding = true,
     remaining,
     consumed,
     targets,
@@ -591,24 +699,31 @@ Zasady działania:
     ];
 
     if (Array.isArray(favoriteProducts) && favoriteProducts.length > 0) {
-      const topFavs = favoriteProducts.slice(0, 15).map((p) => {
+      // Przekazuj pełną listę do 50 ulubionych produktów
+      const topFavs = favoriteProducts.slice(0, 50).map((p) => {
         const unit = p.unit_type === "piece" ? `1 ${p.unit_label}` : "100 g";
         return `- ${p.name}${p.brand ? ` (${p.brand})` : ""}: ${Math.round(p.kcal)} kcal, B:${p.protein_g}g, T:${p.fat_g}g, W:${p.carbs_g}g / ${unit}`;
       });
-      lines.push(`\nUlubione produkty użytkownika (możesz z nich korzystać):\n${topFavs.join("\n")}`);
+      lines.push(`\nUlubione produkty użytkownika (do 50 pozycji — wykorzystuj ich dokładne wartości):\n${topFavs.join("\n")}`);
     }
 
     if (String(userPrefs || "").trim()) {
-      lines.push(`\nDodatkowe życzenie użytkownika na ten posiłek: ${String(userPrefs).trim()}`);
+      lines.push(`\nDodatkowe życzenie / posiadane produkty użytkownika: ${String(userPrefs).trim()}`);
     }
 
-    lines.push("\nZaproponuj 3 konkretne, szybkie posiłki dopasowane do pozostałych makroskładników.");
+    lines.push(
+      "\nZaproponuj 3 konkretne, szybkie posiłki dopasowane do pozostałych makroskładników. Pamiętaj o sprawdzeniu prawdziwych kcal gotowców ze sklepu i pełnej zgodności sumy składników."
+    );
     const promptText = lines.join("\n");
 
     const emitStatus = (msg) => typeof onStatus === "function" && onStatus(msg);
     const emitReq = () => typeof onRequestSent === "function" && onRequestSent();
 
-    emitStatus(`Gemini (${primary}) dobiera 3 posiłki pod Twoje makro...`);
+    emitStatus(
+      useSearchGrounding
+        ? `Gemini (${primary}) sprawdza produkty w Google i dobiera 3 posiłki...`
+        : `Gemini (${primary}) dobiera 3 posiłki pod Twoje makro...`
+    );
     emitReq();
 
     try {
@@ -617,6 +732,7 @@ Zasady działania:
         modelName: primary,
         systemText,
         promptText,
+        useSearchGrounding,
       });
       res.used_model = primary;
       res.retried = false;
@@ -647,6 +763,7 @@ Zasady działania:
           modelName: fallback,
           systemText,
           promptText,
+          useSearchGrounding,
         });
         retryRes.used_model = fallback;
         retryRes.retried = true;
@@ -684,6 +801,7 @@ Zasady działania:
     suggestMacroMeals,
     testConnection,
     _extractVisibleText: extractVisibleText,
+    _extractGroundingSources: extractGroundingSources,
     _parseJsonRobust: parseJsonRobust,
     _normalizeAnalysis: normalizeAnalysis,
     _isRetryableError: isRetryableError,

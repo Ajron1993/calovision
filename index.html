@@ -33,13 +33,19 @@
   </div>
 
   <div class="app-shell">
+    <!-- SMOOTH PWA UPDATE BANNER -->
+    <div id="pwaUpdateBanner" class="update-banner hidden">
+      <span>✨ Dostępna nowa wersja aplikacji</span>
+      <button id="btnApplyPwaUpdate" class="btn-primary btn-xs" type="button">Odśwież teraz</button>
+    </div>
+
     <!-- TOP BAR -->
     <header class="top-bar">
       <div class="brand">
         <img src="./icons/icon.svg" alt="CaloVision" class="brand-logo" />
         <div>
           <span class="brand-name">CaloVision</span>
-          <span class="brand-sub">PWA v4 • AI + EAN + Pro</span>
+          <span class="brand-sub">PWA v5 • AI + Google + Pro</span>
         </div>
       </div>
       <div class="top-actions">
@@ -189,7 +195,12 @@
       <section id="tab-products" class="tab-view">
         <div class="card products-toolbar">
           <div class="card-head" style="margin-bottom:8px;">
-            <h2>Stałe produkty / Ulubione <span id="productsCountBadge" class="badge">0</span></h2>
+            <h2>Stałe produkty <span id="productsCountBadge" class="badge">0 / 50</span></h2>
+            <select id="productsSortSelect" class="slot-select" title="Sortowanie produktów">
+              <option value="popular">Najczęstsze</option>
+              <option value="name">Nazwa A–Z</option>
+              <option value="protein">Najwięcej białka</option>
+            </select>
           </div>
           <div class="products-search-row">
             <input type="search" id="productsSearchInput" placeholder="Szukaj po nazwie, marce lub kodzie EAN..." autocomplete="off" />
@@ -279,6 +290,11 @@
             </label>
 
             <label class="checkbox-field">
+              <input type="checkbox" id="setMacroSearchGrounding" />
+              <span><strong>Wyszukiwanie Google w „Domknij makro”:</strong> sprawdzaj w sieci prawdziwe makro produktów sklepowych (np. Żabka, Lidl)</span>
+            </label>
+
+            <label class="checkbox-field">
               <input type="checkbox" id="setVoiceAutoSend" />
               <span><strong>Dyktowanie głosowe:</strong> po zakończeniu mówienia automatycznie wyślij opis do AI</span>
             </label>
@@ -356,7 +372,10 @@
             <button id="btnPrunePhotosNow" class="btn-secondary btn-sm" type="button">Wyczyść stare miniatury</button>
             <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
           </div>
-          <small id="storageInfoText" class="muted">Pamięć lokalna: obliczanie...</small>
+          <div class="row-actions" style="margin-top:4px;">
+            <button id="btnCheckPwaUpdate" class="btn-secondary btn-xs" type="button">🔄 Sprawdź aktualizację PWA</button>
+            <small id="storageInfoText" class="muted">Pamięć lokalna: obliczanie...</small>
+          </div>
         </div>
       </section>
     </main>
@@ -747,8 +766,13 @@
         </div>
 
         <div class="refine-box">
-          <input type="text" id="macroPrefsInput" placeholder="Opcjonalnie: np. 'mam twaróg, skyr i chleb tostowy'..." />
+          <input type="text" id="macroPrefsInput" placeholder="Opcjonalnie: np. 'mam kanapkę z Żabki, twaróg i skyr'..." />
         </div>
+
+        <label class="checkbox-field" style="font-size:0.81rem;">
+          <input type="checkbox" id="mcUseSearchCheck" checked />
+          <span>🌐 Sprawdź w Google kaloryczność produktów markowych / ze sklepu</span>
+        </label>
 
         <button id="btnRunMacroCloser" class="btn-primary btn-full" type="button">
           ✨ Zaproponuj 3 szybkie posiłki
@@ -761,6 +785,7 @@
         </div>
 
         <div id="macroCloserSummary" class="info-banner hidden"></div>
+        <div id="macroGroundingBox" class="grounding-box hidden"></div>
         <div id="macroCloserResults" class="suggestions-list"></div>
       </div>
     </div>

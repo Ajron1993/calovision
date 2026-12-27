@@ -40,12 +40,29 @@
 
     // Voice target ("note" | "refine" | null)
     voiceTarget: null,
+
+    // Hardening & PWA update state
+    lastKnownToday: CaloDB.getLocalTodayIso(),
+    savingMeal: false,
+    savingProduct: false,
+    savingQuickProd: false,
+    savingBarcode: false,
+    swWaitingWorker: null,
+    swRegistration: null,
   };
 
   const $ = (id) => document.getElementById(id);
 
-  function round1(val) {
+  function parseNum(val) {
+    if (typeof val === "string") {
+      val = val.replace(",", ".").trim();
+    }
     const n = Number(val);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function round1(val) {
+    const n = parseNum(val);
     if (!Number.isFinite(n) || n < 0) return 0;
     return Math.round(n * 10) / 10;
   }
@@ -373,16 +390,27 @@
   // ---------- FAVORITE / STAPLE PRODUCTS UI ----------
   function renderProductsList() {
     const q = ($("productsSearchInput").value || "").trim().toLowerCase();
-    const list = state.products.filter((p) => {
-      if (!q) return true;
-      return (
-        (p.name || "").toLowerCase().includes(q) ||
-        (p.brand || "").toLowerCase().includes(q) ||
-        (p.barcode || "").toLowerCase().includes(q)
-      );
-    });
+    const sortMode = $("productsSortSelect") ? $("productsSortSelect").value : "popular";
 
-    $("productsCountBadge").textContent = state.products.length;
+    const list = state.products
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          (p.name || "").toLowerCase().includes(q) ||
+          (p.brand || "").toLowerCase().includes(q) ||
+          (p.barcode || "").toLowerCase().includes(q)
+        );
+      })
+      .slice();
+
+    if (sortMode === "name") {
+      list.sort((a, b) => (a.name || "").localeCompare(b.name || "", "pl"));
+    } else if (sortMode === "protein") {
+      list.sort((a, b) => (Number(b.protein_g) || 0) - (Number(a.protein_g) || 0));
+    }
+
+    const maxLimit = CaloDB.MAX_FAVORITE_PRODUCTS || 50;
+    $("productsCountBadge").textContent = `${state.products.length} / ${maxLimit}`;
     const container = $("productsList");
 
     if (!state.products.length) {
@@ -506,13 +534,16 @@
   }
 
   async function confirmQuickProductAdd() {
-    if (!state.quickProduct) return;
+    if (!state.quickProduct || state.savingQuickProd) return;
     const p = state.quickProduct;
-    const qty = Number($("quickProdQtyInput").value) || 0;
+    const qty = parseNum($("quickProdQtyInput").value);
     if (qty <= 0) {
       showToast("Wpisz ilość większą od 0.");
       return;
     }
+    state.savingQuickProd = true;
+    $("btnQuickProdConfirm").disabled = true;
+    try {
     const calc = CaloDB.computeProductMacros(p, qty);
     const amountDesc = p.unit_type === "piece" ? `${calc.amount} ${p.unit_label}` : `${calc.amount} g`;
 
@@ -544,6 +575,10 @@
     await loadProducts();
     await loadDay(state.currentDate);
     showToast(`Dodano „${p.name}” (${Math.round(calc.kcal)} kcal)`);
+    } finally {
+      state.savingQuickProd = false;
+      $("btnQuickProdConfirm").disabled = false;
+    }
   }
 
   // ---------- CREATE / EDIT PRODUCT FORM ----------
@@ -592,12 +627,15 @@
   }
 
   async function handleSaveProductForm() {
+    if (state.savingProduct) return;
     showProdFormError("");
     const name = $("pfName").value.trim();
     if (!name) {
       showProdFormError("Wpisz nazwę produktu.");
       return;
     }
+    state.savingProduct = true;
+    $("btnSaveProduct").disabled = true;
 
     const payload = {
       name,
@@ -625,6 +663,9 @@
       await loadProducts();
     } catch (err) {
       showProdFormError("Błąd zapisu produktu: " + (err.message || err));
+    } finally {
+      state.savingProduct = false;
+      $("btnSaveProduct").disabled = false;
     }
   }
 
@@ -809,13 +850,17 @@
   }
 
   async function confirmBarcodeAction() {
+    if (state.savingBarcode) return;
     const p = state.barcodeProduct;
     if (!p) return;
-    const qty = Number($("barcodeQtyInput").value) || 0;
+    const qty = parseNum($("barcodeQtyInput").value);
     if (qty <= 0) {
       showBarcodeError("Wpisz ilość większą od 0.");
       return;
     }
+    state.savingBarcode = true;
+    $("btnBarcodeConfirmAdd").disabled = true;
+    try {
 
     // Save to favorites if requested or if launched from Products tab
     let savedLocalId = p.source === "local" ? p.id : null;
@@ -878,6 +923,12 @@
     await loadProducts();
     await loadDay(state.currentDate);
     showToast(`Dodano „${p.name}” (${Math.round(calc.kcal)} kcal)`);
+    } catch (err) {
+      showBarcodeError(err.message || "Nie udało się zapisać produktu.");
+    } finally {
+      state.savingBarcode = false;
+      $("btnBarcodeConfirmAdd").disabled = false;
+    }
   }
 
   // ---------- VOICE DICTATION (WEB SPEECH API) ----------
@@ -1096,6 +1147,7 @@
 
     $("setCustomModel").value = matchedPrimary ? "" : s.gemini_model || "";
     $("setAutoRetry").checked = Boolean(s.auto_retry_enabled);
+    $("setMacroSearchGrounding").checked = Boolean(s.macro_search_grounding ?? true);
     $("setVoiceAutoSend").checked = Boolean(s.voice_auto_send);
     syncFallbackSelectVisibility();
 
@@ -1529,7 +1581,10 @@
   }
 
   async function handleSaveMeal() {
+    if (state.savingMeal) return;
     showModalError("");
+    state.savingMeal = true;
+    $("btnSaveMeal").disabled = true;
     try {
       const payload = collectReviewData();
       if (!payload.meal_name.trim()) {
@@ -1537,18 +1592,30 @@
         return;
       }
 
+      let saved;
       if (state.editingMealId) {
-        await CaloDB.updateMeal(state.editingMealId, payload);
-        showToast("Zaktualizowano posiłek");
+        saved = await CaloDB.updateMeal(state.editingMealId, payload);
+        showToast(
+          saved.photo_dropped_for_quota
+            ? "Zaktualizowano posiłek (bez zdjęcia — brak miejsca, wyczyść stare miniatury)."
+            : "Zaktualizowano posiłek"
+        );
       } else {
-        await CaloDB.addMeal(payload);
-        showToast("Zapisano posiłek");
+        saved = await CaloDB.addMeal(payload);
+        showToast(
+          saved.photo_dropped_for_quota
+            ? "Zapisano posiłek bez zdjęcia (brak miejsca w pamięci — wyczyść stare miniatury)."
+            : "Zapisano posiłek"
+        );
       }
 
       closeModal();
       await loadDay(state.currentDate);
     } catch (err) {
       showModalError("Błąd zapisu do bazy urządzenia: " + (err.message || err));
+    } finally {
+      state.savingMeal = false;
+      $("btnSaveMeal").disabled = false;
     }
   }
 
@@ -1561,21 +1628,25 @@
     const useGrams = data.total_weight_g > 0;
     const factor = useGrams ? 100 / data.total_weight_g : 1;
 
-    await CaloDB.addProduct({
-      name: data.meal_name,
-      brand: "",
-      barcode: "",
-      unit_type: useGrams ? "g" : "piece",
-      unit_label: useGrams ? "g" : "porcja",
-      unit_weight_g: useGrams ? 100 : data.total_weight_g || 0,
-      default_amount: useGrams ? data.total_weight_g : 1,
-      kcal: round1(data.kcal * factor),
-      protein_g: round1(data.protein_g * factor),
-      fat_g: round1(data.fat_g * factor),
-      carbs_g: round1(data.carbs_g * factor),
-    });
-    await loadProducts();
-    showToast(`Zapisano „${data.meal_name}” w Ulubionych!`);
+    try {
+      await CaloDB.addProduct({
+        name: data.meal_name,
+        brand: "",
+        barcode: "",
+        unit_type: useGrams ? "g" : "piece",
+        unit_label: useGrams ? "g" : "porcja",
+        unit_weight_g: useGrams ? 100 : data.total_weight_g || 0,
+        default_amount: useGrams ? data.total_weight_g : 1,
+        kcal: round1(data.kcal * factor),
+        protein_g: round1(data.protein_g * factor),
+        fat_g: round1(data.fat_g * factor),
+        carbs_g: round1(data.carbs_g * factor),
+      });
+      await loadProducts();
+      showToast(`Zapisano „${data.meal_name}” w Ulubionych!`);
+    } catch (err) {
+      showModalError(err.message || "Nie udało się zapisać w Ulubionych.");
+    }
   }
 
   async function handleDeleteMeal(mealId) {
@@ -1736,6 +1807,7 @@
 
     // Products tab controls
     $("productsSearchInput").addEventListener("input", renderProductsList);
+    $("productsSortSelect").addEventListener("change", renderProductsList);
     $("btnNewProduct").onclick = () => openProductFormModal(null);
     $("btnScanToProducts").onclick = () => openBarcodeModal("products");
 
@@ -1876,6 +1948,7 @@
         gemini_model: customModel || $("setModelSelect").value,
         auto_retry_enabled: $("setAutoRetry").checked,
         fallback_model: $("setFallbackModelSelect").value,
+        macro_search_grounding: $("setMacroSearchGrounding").checked,
         voice_auto_send: $("setVoiceAutoSend").checked,
         daily_kcal: $("setKcal").value,
         daily_protein_g: $("setProtein").value,
@@ -1970,6 +2043,12 @@
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
+        const meta = CaloDB.validateBackupObject(parsed);
+        const ok = confirm(
+          `Wykryto kopię zapasową:\n• Posiłki: ${meta.mealsCount}\n• Ulubione produkty: ${meta.productsCount}\n• Pomiary wagi: ${meta.weightsCount}\n\nDuplikaty zostaną pominięte automatycznie. Kontynuować import?`
+        );
+        if (!ok) return;
+
         const res = await CaloDB.importBackupJson(parsed);
         await loadSettings();
         await loadProducts();
@@ -1977,8 +2056,9 @@
         if (window.CaloPro && typeof window.CaloPro.onBackupImported === "function") {
           await window.CaloPro.onBackupImported();
         }
+        const skipInfo = res.meals_skipped ? ` (pominięto ${res.meals_skipped} duplikatów)` : "";
         const wPart = res.weights ? `, ${res.weights} pomiarów wagi` : "";
-        showToast(`Zaimportowano ${res.meals} posiłków, ${res.products} produktów${wPart}.`);
+        showToast(`Zaimportowano ${res.meals} posiłków${skipInfo}, ${res.products} produktów${wPart}.`);
       } catch (err) {
         showToast("Błąd importu: " + (err.message || "nieprawidłowy plik JSON"));
       }
@@ -1997,6 +2077,88 @@
     };
 
     bindSwipeGestures();
+  }
+
+
+  // ---------- SMOOTH PWA UPDATES & MIDNIGHT ROLLOVER ----------
+  function showPwaUpdateBanner(waitingWorker) {
+    state.swWaitingWorker = waitingWorker;
+    $("pwaUpdateBanner").classList.remove("hidden");
+  }
+
+  function setupServiceWorkerUpdates() {
+    if (!("serviceWorker" in navigator)) return;
+
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+
+    navigator.serviceWorker
+      .register("./sw.js")
+      .then((reg) => {
+        state.swRegistration = reg;
+        if (reg.waiting) {
+          showPwaUpdateBanner(reg.waiting);
+        }
+        reg.addEventListener("updatefound", () => {
+          const newWorker = reg.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener("statechange", () => {
+            if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
+              showPwaUpdateBanner(newWorker);
+            }
+          });
+        });
+      })
+      .catch(() => {});
+
+    $("btnApplyPwaUpdate").onclick = () => {
+      if (state.swWaitingWorker) {
+        state.swWaitingWorker.postMessage({ type: "SKIP_WAITING" });
+      } else {
+        window.location.reload();
+      }
+    };
+
+    $("btnCheckPwaUpdate").onclick = async () => {
+      if (!state.swRegistration) {
+        showToast("Brak aktywnego Service Workera (tryb lokalny).");
+        return;
+      }
+      try {
+        await state.swRegistration.update();
+        if (state.swRegistration.waiting) {
+          showPwaUpdateBanner(state.swRegistration.waiting);
+        } else {
+          showToast("Masz już najnowszą wersję aplikacji (v5).");
+        }
+      } catch {
+        showToast("Nie udało się sprawdzić aktualizacji (sprawdź połączenie).");
+      }
+    };
+  }
+
+  function setupMidnightRolloverCheck() {
+    const checkDateRollover = () => {
+      const nowToday = CaloDB.getLocalTodayIso();
+      if (nowToday !== state.lastKnownToday) {
+        const wasViewingPreviousToday = state.currentDate === state.lastKnownToday;
+        state.lastKnownToday = nowToday;
+        if (wasViewingPreviousToday) {
+          loadDay(nowToday).catch(() => {});
+        } else {
+          $("dateHumanLabel").textContent = formatDateHuman(state.currentDate);
+        }
+        refreshAiUsageUi().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkDateRollover();
+    });
+    window.addEventListener("focus", checkDateRollover);
   }
 
   // ---------- BRIDGE FOR PRO MODULE ----------
@@ -2030,9 +2192,8 @@
       window.CaloPro.init();
     }
 
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
-    }
+    setupServiceWorkerUpdates();
+    setupMidnightRolloverCheck();
 
     await loadSettings();
     checkPinGate();

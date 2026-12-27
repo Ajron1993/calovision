@@ -1,4 +1,4 @@
-const CACHE_NAME = "calovision-pwa-v5";
+const CACHE_NAME = "calovision-pwa-v6";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -20,7 +20,13 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {})
   );
-  self.skipWaiting();
+  // Pozwól nowemu SW czekać lub natychmiast aktywować po kliknięciu użytkownika (SKIP_WAITING)
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -43,6 +49,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network-first z fallbackiem do cache (zapewnia świeże pliki po publikacji)
   event.respondWith(
     fetch(event.request)
       .then((response) => {
