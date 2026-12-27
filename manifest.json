@@ -1,7 +1,7 @@
 {
   "name": "CaloVision — AI Licznik Kalorii",
   "short_name": "CaloVision",
-  "description": "Samodzielna aplikacja PWA do liczenia kalorii i makro ze zdjęć posiłków przez Gemini API.",
+  "description": "Samodzielna aplikacja PWA do liczenia kalorii i makro ze zdjęć posiłków i etykiet przez Gemini API.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

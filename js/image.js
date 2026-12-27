@@ -53,15 +53,13 @@
     return dataUrl.slice(commaIdx + 1);
   }
 
-  /**
-   * Przetwarza plik zdjęcia z aparatu/galerii:
-   * - aiBase64: lekki JPEG (max 1024px, q=0.82) do szybkiej wysyłki do Gemini API
-   * - thumbDataUrl: miniatura (max 480px, q=0.72, ok. 25-55 KB) do zapisu w IndexedDB
-   */
-  async function processMealFile(file) {
+  async function processMealFile(file, isLabelMode = false) {
     const img = await loadImageFromFile(file);
-    const aiDataUrl = resizeToJpegDataUrl(img, 1024, 0.82);
-    const thumbDataUrl = resizeToJpegDataUrl(img, 480, 0.72);
+    // Dla etykiet zachowujemy nieco wyższą rozdzielczość (1280px) dla ostrego tekstu OCR
+    const aiMaxDim = isLabelMode ? 1280 : 1024;
+    const aiQuality = isLabelMode ? 0.86 : 0.82;
+    const aiDataUrl = resizeToJpegDataUrl(img, aiMaxDim, aiQuality);
+    const thumbDataUrl = resizeToJpegDataUrl(img, 540, 0.75);
     return {
       aiBase64: dataUrlToBase64(aiDataUrl),
       mimeType: "image/jpeg",

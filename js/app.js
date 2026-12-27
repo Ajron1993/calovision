@@ -2,14 +2,24 @@
   "use strict";
 
   const MEAL_SLOTS = ["Śniadanie", "II Śniadanie", "Obiad", "Kolacja", "Przekąska"];
+  const SLOT_ICONS = {
+    "Śniadanie": "🌅",
+    "II Śniadanie": "🥪",
+    "Obiad": "🍽️",
+    "Kolacja": "🌙",
+    "Przekąska": "🍎",
+  };
 
   const state = {
     currentDate: CaloDB.getLocalTodayIso(),
     settings: { ...CaloDB.DEFAULT_SETTINGS },
+    aiUsageToday: 0,
     dayData: null,
 
     // Modal state
     editingMealId: null,
+    captureMode: "meal", // "meal" | "label"
+    preferredSlot: null,
     pendingAiBase64: null,
     pendingThumbDataUrl: null,
     baseAnalysis: null,
@@ -42,6 +52,17 @@
 
   function showModalError(msg) {
     const box = $("modalErrorBox");
+    if (!msg) {
+      box.textContent = "";
+      box.classList.add("hidden");
+      return;
+    }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+
+  function showRetryInfo(msg) {
+    const box = $("retryInfoBanner");
     if (!msg) {
       box.textContent = "";
       box.classList.add("hidden");
@@ -88,7 +109,6 @@
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("");
     }
-    // Simple fallback hash for non-HTTPS local preview
     let h = 0;
     for (let i = 0; i < raw.length; i++) {
       h = (h * 31 + raw.charCodeAt(i)) >>> 0;
@@ -96,11 +116,33 @@
     return `fallback_${h.toString(16)}`;
   }
 
+  // ---------- LIGHTBOX ----------
+  function openLightbox(src, caption) {
+    if (!src) return;
+    $("lightboxImg").src = src;
+    $("lightboxCaption").textContent = caption || "";
+    $("photoLightbox").classList.remove("hidden");
+  }
+
+  function closeLightbox() {
+    $("photoLightbox").classList.add("hidden");
+    $("lightboxImg").src = "";
+  }
+
   // ---------- DATA LOADING ----------
   async function loadSettings() {
     state.settings = await CaloDB.getSettings();
+    const usage = await CaloDB.getAiUsageToday();
+    state.aiUsageToday = usage.count;
     renderApiStatus();
-    renderSettingsUI();
+    await renderSettingsUI();
+  }
+
+  async function refreshAiUsageUi() {
+    const usage = await CaloDB.getAiUsageToday();
+    state.aiUsageToday = usage.count;
+    $("aiCounterPill").textContent = `AI: ${state.aiUsageToday}`;
+    $("aiUsageDetailText").textContent = `Dzisiejsze zapytania AI: ${state.aiUsageToday} (reset limitów Google ok. 9:00 PL)`;
   }
 
   async function loadDay(isoDate) {
@@ -131,6 +173,7 @@
 
   function renderApiStatus() {
     const dot = $("apiStatusDot");
+    $("aiCounterPill").textContent = `AI: ${state.aiUsageToday}`;
     if (state.settings.gemini_api_key) {
       dot.textContent = "API: Aktywne";
       dot.className = "status-pill ok";
@@ -178,6 +221,54 @@
     $(`${key}Rem`).textContent = rem >= 0 ? `Zostało: ${rem} g` : `Nadwyżka: +${Math.abs(rem)} g`;
   }
 
+  function buildMealCard(m) {
+    const card = document.createElement("div");
+    card.className = "meal-card";
+    const thumbHtml = m.photo_data_url
+      ? `<img class="meal-thumb" src="${m.photo_data_url}" alt="${escapeHtml(m.meal_name)}" loading="lazy" />`
+      : `<div class="meal-thumb-placeholder">🍽️</div>`;
+
+    const noteLine =
+      m.notes || (Array.isArray(m.ingredients) && m.ingredients.length ? m.ingredients.map((i) => i.name).join(", ") : "");
+
+    card.innerHTML = `
+      <div class="meal-card-main">
+        ${thumbHtml}
+        <div class="meal-info">
+          <div class="meal-top-line">
+            <span class="meal-title">${escapeHtml(m.meal_name)}</span>
+            <span class="meal-kcal">${Math.round(m.kcal)} kcal</span>
+          </div>
+          <div class="meal-subline">${escapeHtml(m.meal_time)}${m.total_weight_g ? ` • ~${Math.round(m.total_weight_g)} g` : ""}</div>
+          <div class="macro-pills">
+            <span class="pill pill-p">B: ${round1(m.protein_g)}g</span>
+            <span class="pill pill-f">T: ${round1(m.fat_g)}g</span>
+            <span class="pill pill-c">W: ${round1(m.carbs_g)}g</span>
+          </div>
+        </div>
+      </div>
+      <div class="meal-card-footer">
+        <span class="meal-note-small">${escapeHtml(noteLine)}</span>
+        <div class="meal-actions">
+          <button class="btn-secondary btn-xs" type="button" data-act="edit">Edytuj</button>
+          <button class="btn-danger-ghost" type="button" data-act="delete">Usuń</button>
+        </div>
+      </div>
+    `;
+
+    const imgEl = card.querySelector(".meal-thumb");
+    if (imgEl && m.photo_data_url) {
+      imgEl.onclick = () =>
+        openLightbox(
+          m.photo_data_url,
+          `${m.meal_name} — ${Math.round(m.kcal)} kcal (B: ${round1(m.protein_g)}g • T: ${round1(m.fat_g)}g • W: ${round1(m.carbs_g)}g)`
+        );
+    }
+    card.querySelector('[data-act="edit"]').onclick = () => openEditMealModal(m);
+    card.querySelector('[data-act="delete"]').onclick = () => handleDeleteMeal(m.id);
+    return card;
+  }
+
   function renderMealsList(meals) {
     const container = $("mealsList");
     $("mealCountBadge").textContent = meals.length;
@@ -186,50 +277,45 @@
       container.innerHTML = `
         <div class="empty-state">
           Brak zapisanych posiłków na ten dzień.<br/>
-          Kliknij <strong>Zrób zdjęcie</strong>, <strong>Opisz dla AI</strong> albo <strong>+ Wpis ręczny</strong>.
+          Kliknij <strong>Zrób zdjęcie</strong>, <strong>Skanuj etykietę</strong>, <strong>📋 Z wczoraj</strong> lub <strong>+ Ręcznie</strong>.
         </div>`;
       return;
     }
 
-    container.innerHTML = "";
+    // Group meals by slot in canonical order
+    const grouped = new Map();
+    MEAL_SLOTS.forEach((s) => grouped.set(s, []));
     meals.forEach((m) => {
-      const card = document.createElement("div");
-      card.className = "meal-card";
-      const thumbHtml = m.photo_data_url
-        ? `<img class="meal-thumb" src="${m.photo_data_url}" alt="${escapeHtml(m.meal_name)}" loading="lazy" />`
-        : `<div class="meal-thumb-placeholder">🍽️</div>`;
+      const slotName = grouped.has(m.slot) ? m.slot : "Przekąska";
+      grouped.get(slotName).push(m);
+    });
 
-      const noteLine =
-        m.notes || (Array.isArray(m.ingredients) && m.ingredients.length ? m.ingredients.map((i) => i.name).join(", ") : "");
+    container.innerHTML = "";
+    grouped.forEach((slotMeals, slotName) => {
+      if (!slotMeals.length) return;
+      const slotKcal = Math.round(slotMeals.reduce((s, m) => s + (Number(m.kcal) || 0), 0));
+      const slotProt = round1(slotMeals.reduce((s, m) => s + (Number(m.protein_g) || 0), 0));
 
-      card.innerHTML = `
-        <div class="meal-card-main">
-          ${thumbHtml}
-          <div class="meal-info">
-            <div class="meal-top-line">
-              <span class="meal-title">${escapeHtml(m.meal_name)}</span>
-              <span class="meal-kcal">${Math.round(m.kcal)} kcal</span>
-            </div>
-            <div class="meal-subline">${escapeHtml(m.slot)} • ${escapeHtml(m.meal_time)}${m.total_weight_g ? ` • ~${Math.round(m.total_weight_g)} g` : ""}</div>
-            <div class="macro-pills">
-              <span class="pill pill-p">B: ${round1(m.protein_g)}g</span>
-              <span class="pill pill-f">T: ${round1(m.fat_g)}g</span>
-              <span class="pill pill-c">W: ${round1(m.carbs_g)}g</span>
-            </div>
-          </div>
+      const groupEl = document.createElement("div");
+      groupEl.className = "slot-group";
+
+      const header = document.createElement("div");
+      header.className = "slot-group-header";
+      header.innerHTML = `
+        <div class="slot-group-title">
+          <span>${SLOT_ICONS[slotName] || "🍽️"}</span>
+          <span>${escapeHtml(slotName)}</span>
         </div>
-        <div class="meal-card-footer">
-          <span class="meal-note-small">${escapeHtml(noteLine)}</span>
-          <div class="meal-actions">
-            <button class="btn-secondary btn-xs" type="button" data-act="edit">Edytuj</button>
-            <button class="btn-danger-ghost" type="button" data-act="delete">Usuń</button>
-          </div>
+        <div class="slot-group-right">
+          <span class="slot-totals"><strong>${slotKcal} kcal</strong> • B: ${slotProt}g</span>
+          <button class="slot-add-btn" type="button" title="Dodaj posiłek do: ${escapeHtml(slotName)}">+</button>
         </div>
       `;
+      header.querySelector(".slot-add-btn").onclick = () => openCaptureModal(null, "meal", slotName);
 
-      card.querySelector('[data-act="edit"]').onclick = () => openEditMealModal(m);
-      card.querySelector('[data-act="delete"]').onclick = () => handleDeleteMeal(m.id);
-      container.appendChild(card);
+      groupEl.appendChild(header);
+      slotMeals.forEach((m) => groupEl.appendChild(buildMealCard(m)));
+      container.appendChild(groupEl);
     });
   }
 
@@ -334,6 +420,11 @@
     });
   }
 
+  function syncFallbackSelectVisibility() {
+    const enabled = $("setAutoRetry").checked;
+    $("fallbackModelField").classList.toggle("hidden", !enabled);
+  }
+
   async function renderSettingsUI() {
     const s = state.settings;
     $("maskedKeyHint").textContent = s.gemini_api_key
@@ -342,19 +433,43 @@
     $("setApiKey").value = "";
 
     const sel = $("setModelSelect");
+    const fbSel = $("setFallbackModelSelect");
     sel.innerHTML = "";
-    let matched = false;
+    fbSel.innerHTML = "";
+    let matchedPrimary = false;
+    let matchedFallback = false;
+
     CaloGemini.AVAILABLE_MODELS.forEach((m) => {
       const opt = document.createElement("option");
       opt.value = m.id;
       opt.textContent = m.label;
       if (m.id === s.gemini_model) {
         opt.selected = true;
-        matched = true;
+        matchedPrimary = true;
       }
       sel.appendChild(opt);
+
+      const fbOpt = document.createElement("option");
+      fbOpt.value = m.id;
+      fbOpt.textContent = m.label;
+      if (m.id === s.fallback_model) {
+        fbOpt.selected = true;
+        matchedFallback = true;
+      }
+      fbSel.appendChild(fbOpt);
     });
-    $("setCustomModel").value = matched ? "" : s.gemini_model || "";
+
+    if (!matchedFallback && s.fallback_model) {
+      const customFbOpt = document.createElement("option");
+      customFbOpt.value = s.fallback_model;
+      customFbOpt.textContent = s.fallback_model;
+      customFbOpt.selected = true;
+      fbSel.appendChild(customFbOpt);
+    }
+
+    $("setCustomModel").value = matchedPrimary ? "" : s.gemini_model || "";
+    $("setAutoRetry").checked = Boolean(s.auto_retry_enabled);
+    syncFallbackSelectVisibility();
 
     $("setKcal").value = s.daily_kcal;
     $("setProtein").value = s.daily_protein_g;
@@ -362,7 +477,12 @@
     $("setCarbs").value = s.daily_carbs_g;
     $("setContext").value = s.custom_context || "";
     $("setSavePhotos").checked = Boolean(s.save_photos);
-    $("pinStatusHint").textContent = s.pin_hash ? "PIN: aktywny (chroni otwarcie aplikacji na tym urządzeniu)" : "PIN: wyłączony";
+    $("setPhotoRetention").value = String(s.photo_retention_days ?? 30);
+    $("pinStatusHint").textContent = s.pin_hash
+      ? "PIN: aktywny (chroni otwarcie aplikacji na tym urządzeniu)"
+      : "PIN: wyłączony";
+
+    await refreshAiUsageUi();
 
     const est = await CaloDB.estimateStorageUsage();
     if (est) {
@@ -380,18 +500,41 @@
     });
   }
 
+  function setCaptureMode(mode) {
+    state.captureMode = mode === "label" ? "label" : "meal";
+    $("modeBtnMeal").classList.toggle("active", state.captureMode === "meal");
+    $("modeBtnLabel").classList.toggle("active", state.captureMode === "label");
+
+    if (state.captureMode === "label") {
+      $("aiNoteLabel").textContent = "Opcjonalnie: zjedzona porcja (np. połowa opakowania, 150 g)";
+      $("aiNoteInput").placeholder =
+        "Zostaw puste dla całego pudełka/opakowania albo wpisz np. 'zjadłem 150 g z tego opakowania'";
+      $("btnRunAi").textContent = "🏷️ Odczytaj etykietę z Gemini AI";
+    } else {
+      $("aiNoteLabel").textContent = "Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu, wymagane bez zdjęcia)";
+      $("aiNoteInput").placeholder =
+        "Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo: na patelni było 10 g oliwy";
+      $("btnRunAi").textContent = "✨ Analizuj z Gemini AI";
+    }
+  }
+
   function resetModalState() {
     state.editingMealId = null;
+    state.preferredSlot = null;
     state.pendingAiBase64 = null;
     state.pendingThumbDataUrl = null;
     state.baseAnalysis = null;
     state.currentMultiplier = 1.0;
     showModalError("");
+    showRetryInfo("");
   }
 
-  async function openCaptureModal(file = null) {
+  async function openCaptureModal(file = null, mode = "meal", preferredSlot = null) {
     resetModalState();
-    $("modalTitle").textContent = "Nowy posiłek AI";
+    state.preferredSlot = preferredSlot;
+    setCaptureMode(mode);
+
+    $("modalTitle").textContent = mode === "label" ? "Skanuj etykietę / catering" : "Nowy posiłek AI";
     $("aiNoteInput").value = "";
     $("refineInput").value = "";
     $("refineBox").classList.remove("hidden");
@@ -408,8 +551,9 @@
     $("mealModal").classList.remove("hidden");
   }
 
-  function openManualModal() {
+  function openManualModal(preferredSlot = null) {
     resetModalState();
+    state.preferredSlot = preferredSlot;
     $("modalTitle").textContent = "Wpis ręczny";
     $("refineInput").value = "";
     $("refineBox").classList.add("hidden");
@@ -428,7 +572,7 @@
       ingredients: [],
       photo_data_url: null,
     };
-    populateReviewFromAnalysis(state.baseAnalysis, guessDefaultSlot());
+    populateReviewFromAnalysis(state.baseAnalysis, preferredSlot || guessDefaultSlot());
     showModalStep("stepReview");
     $("mealModal").classList.remove("hidden");
     setTimeout(() => $("mealNameInput").focus(), 50);
@@ -454,12 +598,13 @@
   function closeModal() {
     $("mealModal").classList.add("hidden");
     showModalError("");
+    showRetryInfo("");
   }
 
   async function handleImageSelected(file) {
     showModalError("");
     try {
-      const processed = await CaloImage.processMealFile(file);
+      const processed = await CaloImage.processMealFile(file, state.captureMode === "label");
       state.pendingAiBase64 = processed.aiBase64;
       state.pendingThumbDataUrl = processed.thumbDataUrl;
       $("photoPreviewImg").src = processed.thumbDataUrl;
@@ -478,6 +623,7 @@
 
   async function runAiAnalysis(isRefine = false) {
     showModalError("");
+    showRetryInfo("");
     const apiKey = state.settings.gemini_api_key;
     if (!apiKey) {
       showModalError("Brak zapisanego klucza Gemini API. Wejdź w Ustawienia, wklej klucz i kliknij „Zapisz ustawienia”.");
@@ -505,19 +651,31 @@
       }
     }
 
-    $("loadingText").textContent = `Gemini (${state.settings.gemini_model}) analizuje posiłek...`;
+    $("loadingText").textContent = `Gemini (${state.settings.gemini_model}) analizuje...`;
+    $("loadingSubText").textContent = state.settings.auto_retry_enabled
+      ? `Auto-retry aktywne (zapasowy: ${state.settings.fallback_model})`
+      : "Auto-retry wyłączone";
     showModalStep("stepLoading");
 
     try {
       const result = await CaloGemini.analyzeMeal({
         apiKey,
         modelName: state.settings.gemini_model,
+        autoRetryEnabled: Boolean(state.settings.auto_retry_enabled),
+        fallbackModel: state.settings.fallback_model,
+        mode: isRefine ? "meal" : state.captureMode,
         imageBase64,
         mimeType: "image/jpeg",
         userNote: isRefine ? "" : note,
         customContext: state.settings.custom_context,
         previousResult: isRefine ? collectReviewData() : null,
         correctionText: isRefine ? correction : "",
+        onStatus: (msg) => {
+          $("loadingText").textContent = msg;
+        },
+        onRequestSent: () => {
+          CaloDB.incrementAiUsage(1).then(() => refreshAiUsageUi()).catch(() => {});
+        },
       });
 
       result.photo_data_url = state.settings.save_photos ? state.pendingThumbDataUrl : null;
@@ -527,7 +685,15 @@
       $("refineBox").classList.remove("hidden");
       $("portionBar").classList.remove("hidden");
 
-      const currentSlot = isRefine ? $("mealSlotSelect").value : guessDefaultSlot();
+      if (result.retried) {
+        showRetryInfo(
+          `Auto-retry: po nieudanej próbie (${result.fallback_reason}) na ${result.primary_failed_model} analiza została wykonana modelem zapasowym ${result.used_model}.`
+        );
+      }
+
+      const currentSlot = isRefine
+        ? $("mealSlotSelect").value
+        : state.preferredSlot || guessDefaultSlot();
       populateReviewFromAnalysis(result, currentSlot);
       showModalStep("stepReview");
     } catch (err) {
@@ -542,8 +708,10 @@
     if (previewSrc) {
       thumb.src = previewSrc;
       thumb.classList.remove("hidden");
+      thumb.onclick = () => openLightbox(previewSrc, data.meal_name || "Podgląd zdjęcia");
     } else {
       thumb.classList.add("hidden");
+      thumb.onclick = null;
     }
 
     const confMap = {
@@ -575,26 +743,77 @@
     ingredients.forEach((ing) => list.appendChild(createIngredientRow(ing)));
   }
 
+  /**
+   * Wiersz składnika z automatycznym proporcjonalnym przeliczaniem makro po zmianie wagi (g).
+   */
   function createIngredientRow(ing = { name: "", weight_g: 100, kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0 }) {
     const row = document.createElement("div");
     row.className = "ing-row";
+
+    const w0 = round1(ing.weight_g);
+    const k0 = round1(ing.kcal);
+    const p0 = round1(ing.protein_g);
+    const f0 = round1(ing.fat_g);
+    const c0 = round1(ing.carbs_g);
+
+    row.dataset.baseW = String(w0);
+    row.dataset.baseK = String(k0);
+    row.dataset.baseP = String(p0);
+    row.dataset.baseF = String(f0);
+    row.dataset.baseC = String(c0);
+
     row.innerHTML = `
-      <input type="text" class="ing-name" value="${escapeHtml(ing.name || "")}" placeholder="Składnik" />
-      <input type="number" class="ing-w" value="${round1(ing.weight_g)}" step="1" min="0" title="Waga (g)" placeholder="g" />
-      <input type="number" class="ing-k" value="${round1(ing.kcal)}" step="1" min="0" title="Kcal" placeholder="kcal" />
-      <input type="number" class="ing-p ing-macro-extra" value="${round1(ing.protein_g)}" step="0.5" min="0" title="Białko (g)" placeholder="B" />
-      <input type="number" class="ing-f ing-macro-extra" value="${round1(ing.fat_g)}" step="0.5" min="0" title="Tłuszcz (g)" placeholder="T" />
-      <input type="number" class="ing-c ing-macro-extra" value="${round1(ing.carbs_g)}" step="0.5" min="0" title="Węgle (g)" placeholder="W" />
-      <button type="button" class="ing-del" title="Usuń składnik">&times;</button>
+      <div class="ing-row-top">
+        <input type="text" class="ing-name" value="${escapeHtml(ing.name || "")}" placeholder="Nazwa składnika" />
+        <button type="button" class="ing-del" title="Usuń składnik">&times;</button>
+      </div>
+      <div class="ing-row-nums">
+        <label class="ing-cell"><span>Waga (g)</span><input type="number" class="ing-w" value="${w0}" step="1" min="0" inputmode="decimal" /></label>
+        <label class="ing-cell"><span>Kcal</span><input type="number" class="ing-k" value="${k0}" step="1" min="0" inputmode="decimal" /></label>
+        <label class="ing-cell"><span>B (g)</span><input type="number" class="ing-p" value="${p0}" step="0.5" min="0" inputmode="decimal" /></label>
+        <label class="ing-cell"><span>T (g)</span><input type="number" class="ing-f" value="${f0}" step="0.5" min="0" inputmode="decimal" /></label>
+        <label class="ing-cell"><span>W (g)</span><input type="number" class="ing-c" value="${c0}" step="0.5" min="0" inputmode="decimal" /></label>
+      </div>
     `;
+
+    const wInp = row.querySelector(".ing-w");
+    const kInp = row.querySelector(".ing-k");
+    const pInp = row.querySelector(".ing-p");
+    const fInp = row.querySelector(".ing-f");
+    const cInp = row.querySelector(".ing-c");
+
+    // Proporcjonalne skalowanie po zmianie gramatury
+    wInp.addEventListener("input", () => {
+      const baseW = Number(row.dataset.baseW) || 0;
+      const newW = Number(wInp.value);
+      if (baseW > 0 && Number.isFinite(newW) && newW >= 0) {
+        const factor = newW / baseW;
+        kInp.value = round1((Number(row.dataset.baseK) || 0) * factor);
+        pInp.value = round1((Number(row.dataset.baseP) || 0) * factor);
+        fInp.value = round1((Number(row.dataset.baseF) || 0) * factor);
+        cInp.value = round1((Number(row.dataset.baseC) || 0) * factor);
+      }
+      recalcTotalsFromIngredients();
+    });
+
+    // Ręczna zmiana kcal lub makro aktualizuje bazę dla tego składnika
+    const syncBaseFromManualMacro = () => {
+      const curW = Number(wInp.value);
+      if (Number.isFinite(curW) && curW > 0) {
+        row.dataset.baseW = String(curW);
+        row.dataset.baseK = String(Number(kInp.value) || 0);
+        row.dataset.baseP = String(Number(pInp.value) || 0);
+        row.dataset.baseF = String(Number(fInp.value) || 0);
+        row.dataset.baseC = String(Number(cInp.value) || 0);
+      }
+      recalcTotalsFromIngredients();
+    };
+    [kInp, pInp, fInp, cInp].forEach((inp) => inp.addEventListener("input", syncBaseFromManualMacro));
 
     row.querySelector(".ing-del").onclick = () => {
       row.remove();
       recalcTotalsFromIngredients();
     };
-    row.querySelectorAll('input[type="number"]').forEach((inp) => {
-      inp.addEventListener("input", recalcTotalsFromIngredients);
-    });
     return row;
   }
 
@@ -655,7 +874,6 @@
     const fat_g = round1($("editFat").value);
     const carbs_g = round1($("editCarbs").value);
 
-    // If user entered macros but left kcal = 0, estimate kcal automatically (4*B + 9*T + 4*W)
     const computedKcal =
       kcal > 0 ? kcal : round1(protein_g * 4 + fat_g * 9 + carbs_g * 4);
 
@@ -706,6 +924,21 @@
     await loadDay(state.currentDate);
   }
 
+  async function handleCopyYesterday() {
+    const prevDate = shiftDate(state.currentDate, -1);
+    const prevMeals = await CaloDB.getMealsForDate(prevDate);
+    if (!prevMeals.length) {
+      showToast(`Brak posiłków z dnia ${prevDate} do skopiowania.`);
+      return;
+    }
+    if (!confirm(`Skopiować ${prevMeals.length} posiłków z dnia ${prevDate} na ${state.currentDate}?`)) {
+      return;
+    }
+    const count = await CaloDB.copyDayMeals(prevDate, state.currentDate);
+    showToast(`Skopiowano ${count} posiłków z ${prevDate}`);
+    await loadDay(state.currentDate);
+  }
+
   // ---------- EXPORTS & BACKUP ----------
   function triggerDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -742,7 +975,7 @@
     showToast("Pobrano kopię zapasową JSON");
   }
 
-  // ---------- NAVIGATION ----------
+  // ---------- NAVIGATION & SWIPE ----------
   function switchTab(tabName) {
     document.querySelectorAll(".tab-view").forEach((v) => v.classList.remove("active"));
     $(`tab-${tabName}`).classList.add("active");
@@ -753,6 +986,35 @@
 
     if (tabName === "history") loadHistory();
     if (tabName === "settings") renderSettingsUI();
+  }
+
+  function bindSwipeGestures() {
+    const el = $("swipeDayArea");
+    let startX = 0;
+    let startY = 0;
+
+    el.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+      },
+      { passive: true }
+    );
+
+    el.addEventListener(
+      "touchend",
+      (e) => {
+        if (!e.changedTouches || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - startX;
+        const dy = e.changedTouches[0].clientY - startY;
+        if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+          loadDay(shiftDate(state.currentDate, dx < 0 ? 1 : -1));
+        }
+      },
+      { passive: true }
+    );
   }
 
   // ---------- PIN LOCK ----------
@@ -787,11 +1049,32 @@
     $("nextDayBtn").onclick = () => loadDay(shiftDate(state.currentDate, 1));
     $("datePicker").onchange = (e) => e.target.value && loadDay(e.target.value);
 
-    $("btnCamera").onclick = () => $("cameraInput").click();
-    $("btnGallery").onclick = () => $("galleryInput").click();
-    $("btnTextLog").onclick = () => openCaptureModal(null);
-    $("fabCapture").onclick = () => openCaptureModal(null);
-    $("btnQuickManual").onclick = openManualModal;
+    // Lightbox
+    $("lightboxCloseBtn").onclick = closeLightbox;
+    $("photoLightbox").onclick = (e) => {
+      if (e.target === $("photoLightbox")) closeLightbox();
+    };
+
+    // Quick actions
+    $("btnCamera").onclick = () => {
+      setCaptureMode("meal");
+      $("cameraInput").click();
+    };
+    $("btnScanLabel").onclick = () => {
+      setCaptureMode("label");
+      $("cameraInput").click();
+    };
+    $("btnGallery").onclick = () => {
+      setCaptureMode("meal");
+      $("galleryInput").click();
+    };
+    $("btnTextLog").onclick = () => openCaptureModal(null, "meal");
+    $("fabCapture").onclick = () => openCaptureModal(null, "meal");
+    $("btnQuickManual").onclick = () => openManualModal(null);
+    $("btnCopyYesterday").onclick = handleCopyYesterday;
+
+    $("modeBtnMeal").onclick = () => setCaptureMode("meal");
+    $("modeBtnLabel").onclick = () => setCaptureMode("label");
 
     $("modalCameraBtn").onclick = () => $("cameraInput").click();
     $("modalGalleryBtn").onclick = () => $("galleryInput").click();
@@ -801,7 +1084,7 @@
       e.target.value = "";
       if (!file) return;
       if ($("mealModal").classList.contains("hidden")) {
-        await openCaptureModal(file);
+        await openCaptureModal(file, state.captureMode);
       } else {
         await handleImageSelected(file);
       }
@@ -817,7 +1100,7 @@
           const file = item.getAsFile();
           if (file) {
             if ($("mealModal").classList.contains("hidden")) {
-              await openCaptureModal(file);
+              await openCaptureModal(file, state.captureMode);
             } else {
               await handleImageSelected(file);
             }
@@ -837,6 +1120,7 @@
 
     $("btnManualSkip").onclick = () => {
       showModalError("");
+      showRetryInfo("");
       const noteName = $("aiNoteInput").value.trim();
       state.baseAnalysis = {
         meal_name: noteName || "",
@@ -852,12 +1136,13 @@
       };
       $("refineBox").classList.toggle("hidden", !state.settings.gemini_api_key);
       $("portionBar").classList.add("hidden");
-      populateReviewFromAnalysis(state.baseAnalysis, guessDefaultSlot());
+      populateReviewFromAnalysis(state.baseAnalysis, state.preferredSlot || guessDefaultSlot());
       showModalStep("stepReview");
     };
 
     $("btnBackToInput").onclick = () => {
       showModalError("");
+      showRetryInfo("");
       showModalStep("stepInput");
     };
     $("btnSaveMeal").onclick = handleSaveMeal;
@@ -871,17 +1156,22 @@
     });
 
     // Settings
+    $("setAutoRetry").addEventListener("change", syncFallbackSelectVisibility);
+
     $("btnSaveSettings").onclick = async () => {
       const typedKey = $("setApiKey").value.trim();
       const customModel = $("setCustomModel").value.trim();
       const updates = {
         gemini_model: customModel || $("setModelSelect").value,
+        auto_retry_enabled: $("setAutoRetry").checked,
+        fallback_model: $("setFallbackModelSelect").value,
         daily_kcal: $("setKcal").value,
         daily_protein_g: $("setProtein").value,
         daily_fat_g: $("setFat").value,
         daily_carbs_g: $("setCarbs").value,
         custom_context: $("setContext").value,
         save_photos: $("setSavePhotos").checked,
+        photo_retention_days: $("setPhotoRetention").value,
       };
       if (typedKey) {
         updates.gemini_api_key = typedKey;
@@ -913,7 +1203,7 @@
 
       try {
         const res = await CaloGemini.testConnection(keyToTest, modelToTest);
-        // Auto-save key & model if test succeeded with newly typed key
+        await CaloDB.incrementAiUsage(1);
         if (typedKey || modelToTest !== state.settings.gemini_model) {
           state.settings = await CaloDB.saveSettings({
             gemini_api_key: keyToTest,
@@ -921,9 +1211,11 @@
           });
           renderApiStatus();
           await renderSettingsUI();
+        } else {
+          await refreshAiUsageUi();
         }
         box.className = "inline-box ok";
-        box.textContent = `Połączono z ${res.model} (${res.latencyMs} ms). Klucz i model zostały zapisane!`;
+        box.textContent = `Połączono z ${res.model} (${res.latencyMs} ms). Klucz i model zapisane!`;
       } catch (err) {
         box.className = "inline-box err";
         box.textContent = err.message || "Nie udało się połączyć z Gemini API.";
@@ -955,7 +1247,7 @@
       if (e.key === "Enter") tryUnlockPin();
     });
 
-    // Exports & Backup
+    // Exports, Backup & Cleanup
     $("btnExportCsv").onclick = exportCsv;
     $("btnExportJson").onclick = exportJson;
     $("btnImportJson").onclick = () => $("importJsonInput").click();
@@ -974,6 +1266,20 @@
         showToast("Błąd importu: " + (err.message || "nieprawidłowy plik JSON"));
       }
     });
+
+    $("btnPrunePhotosNow").onclick = async () => {
+      const days = Number($("setPhotoRetention").value) || 30;
+      const cleaned = await CaloDB.pruneOldPhotos(days);
+      await renderSettingsUI();
+      await loadDay(state.currentDate);
+      showToast(
+        cleaned > 0
+          ? `Wyczyszczono ${cleaned} miniatur starszych niż ${days} dni (wpisy zachowane).`
+          : `Brak miniatur starszych niż ${days} dni.`
+      );
+    };
+
+    bindSwipeGestures();
   }
 
   // ---------- INIT ----------
@@ -987,6 +1293,12 @@
 
     await loadSettings();
     checkPinGate();
+
+    // Ciche czyszczenie starych miniatur w tle wg ustawienia
+    if (state.settings.photo_retention_days > 0) {
+      CaloDB.pruneOldPhotos(state.settings.photo_retention_days).catch(() => {});
+    }
+
     await loadDay(state.currentDate);
   }
 

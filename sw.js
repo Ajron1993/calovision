@@ -1,4 +1,4 @@
-const CACHE_NAME = "calovision-pwa-v2";
+const CACHE_NAME = "calovision-pwa-v3";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -31,7 +31,6 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = event.request.url;
-  // Never intercept Gemini API calls or non-GET requests
   if (event.request.method !== "GET" || url.includes("generativelanguage.googleapis.com")) {
     return;
   }

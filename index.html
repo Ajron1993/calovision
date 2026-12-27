@@ -18,11 +18,18 @@
     <div class="pin-card">
       <img src="./icons/icon.svg" alt="CaloVision" class="pin-logo" />
       <h2>CaloVision zablokowane</h2>
-      <p class="muted">Wpisz swój 4-cyfrowy PIN, aby odblokować dziennik.</p>
+      <p class="muted">Wpisz swój PIN, aby odblokować dziennik.</p>
       <input type="password" id="pinUnlockInput" inputmode="numeric" maxlength="8" placeholder="••••" class="pin-input" autocomplete="off" />
       <p id="pinUnlockError" class="inline-error hidden"></p>
       <button id="btnPinUnlock" class="btn-primary btn-full" type="button">Odblokuj</button>
     </div>
+  </div>
+
+  <!-- FULLSCREEN PHOTO LIGHTBOX -->
+  <div id="photoLightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <button id="lightboxCloseBtn" class="lightbox-close" type="button" aria-label="Zamknij podgląd">&times;</button>
+    <img id="lightboxImg" alt="Zdjęcie posiłku" />
+    <div id="lightboxCaption" class="lightbox-caption"></div>
   </div>
 
   <div class="app-shell">
@@ -32,10 +39,11 @@
         <img src="./icons/icon.svg" alt="CaloVision" class="brand-logo" />
         <div>
           <span class="brand-name">CaloVision</span>
-          <span class="brand-sub">Samodzielne PWA • Gemini AI</span>
+          <span class="brand-sub">PWA v2 • Gemini AI</span>
         </div>
       </div>
       <div class="top-actions">
+        <span id="aiCounterPill" class="status-pill" title="Liczba zapytań AI w bieżącym dniu API (reset ok. 9:00 PL)">AI: 0</span>
         <span id="apiStatusDot" class="status-pill" title="Status klucza Gemini API">API: —</span>
       </div>
     </header>
@@ -44,56 +52,58 @@
     <main class="main-content">
       <!-- TAB: TODAY -->
       <section id="tab-today" class="tab-view active">
-        <div class="date-nav card">
-          <button id="prevDayBtn" class="icon-btn" type="button" aria-label="Poprzedni dzień">&#8592;</button>
-          <div class="date-center">
-            <input type="date" id="datePicker" class="date-input" />
-            <span id="dateHumanLabel" class="date-human">Dzisiaj</span>
-          </div>
-          <button id="nextDayBtn" class="icon-btn" type="button" aria-label="Następny dzień">&#8594;</button>
-        </div>
-
-        <div class="summary-card card">
-          <div class="ring-column">
-            <div class="ring-wrap">
-              <svg viewBox="0 0 180 180" class="calorie-ring">
-                <circle cx="90" cy="90" r="76" class="ring-track"></circle>
-                <circle cx="90" cy="90" r="76" id="kcalRingProgress" class="ring-progress"></circle>
-              </svg>
-              <div class="ring-center">
-                <span id="kcalRemainingValue" class="ring-big">2200</span>
-                <span id="kcalRemainingLabel" class="ring-sub">kcal zostało</span>
-                <span id="kcalConsumedText" class="ring-mini">0 / 2200 kcal</span>
-              </div>
+        <div id="swipeDayArea" class="swipe-area">
+          <div class="date-nav card">
+            <button id="prevDayBtn" class="icon-btn" type="button" aria-label="Poprzedni dzień">&#8592;</button>
+            <div class="date-center">
+              <input type="date" id="datePicker" class="date-input" />
+              <span id="dateHumanLabel" class="date-human">Dzisiaj</span>
             </div>
+            <button id="nextDayBtn" class="icon-btn" type="button" aria-label="Następny dzień">&#8594;</button>
           </div>
 
-          <div class="macros-column">
-            <div class="macro-item">
-              <div class="macro-head">
-                <span class="macro-label"><i class="dot dot-protein"></i> Białko</span>
-                <span id="proteinText" class="macro-val">0 / 180 g</span>
+          <div class="summary-card card">
+            <div class="ring-column">
+              <div class="ring-wrap">
+                <svg viewBox="0 0 180 180" class="calorie-ring">
+                  <circle cx="90" cy="90" r="76" class="ring-track"></circle>
+                  <circle cx="90" cy="90" r="76" id="kcalRingProgress" class="ring-progress"></circle>
+                </svg>
+                <div class="ring-center">
+                  <span id="kcalRemainingValue" class="ring-big">2200</span>
+                  <span id="kcalRemainingLabel" class="ring-sub">kcal zostało</span>
+                  <span id="kcalConsumedText" class="ring-mini">0 / 2200 kcal</span>
+                </div>
               </div>
-              <div class="bar-track"><div id="proteinBar" class="bar-fill fill-protein"></div></div>
-              <span id="proteinRem" class="macro-rem">Zostało: 180 g</span>
             </div>
 
-            <div class="macro-item">
-              <div class="macro-head">
-                <span class="macro-label"><i class="dot dot-fat"></i> Tłuszcze</span>
-                <span id="fatText" class="macro-val">0 / 70 g</span>
+            <div class="macros-column">
+              <div class="macro-item">
+                <div class="macro-head">
+                  <span class="macro-label"><i class="dot dot-protein"></i> Białko</span>
+                  <span id="proteinText" class="macro-val">0 / 180 g</span>
+                </div>
+                <div class="bar-track"><div id="proteinBar" class="bar-fill fill-protein"></div></div>
+                <span id="proteinRem" class="macro-rem">Zostało: 180 g</span>
               </div>
-              <div class="bar-track"><div id="fatBar" class="bar-fill fill-fat"></div></div>
-              <span id="fatRem" class="macro-rem">Zostało: 70 g</span>
-            </div>
 
-            <div class="macro-item">
-              <div class="macro-head">
-                <span class="macro-label"><i class="dot dot-carbs"></i> Węglowodany</span>
-                <span id="carbsText" class="macro-val">0 / 212 g</span>
+              <div class="macro-item">
+                <div class="macro-head">
+                  <span class="macro-label"><i class="dot dot-fat"></i> Tłuszcze</span>
+                  <span id="fatText" class="macro-val">0 / 70 g</span>
+                </div>
+                <div class="bar-track"><div id="fatBar" class="bar-fill fill-fat"></div></div>
+                <span id="fatRem" class="macro-rem">Zostało: 70 g</span>
               </div>
-              <div class="bar-track"><div id="carbsBar" class="bar-fill fill-carbs"></div></div>
-              <span id="carbsRem" class="macro-rem">Zostało: 212 g</span>
+
+              <div class="macro-item">
+                <div class="macro-head">
+                  <span class="macro-label"><i class="dot dot-carbs"></i> Węglowodany</span>
+                  <span id="carbsText" class="macro-val">0 / 212 g</span>
+                </div>
+                <div class="bar-track"><div id="carbsBar" class="bar-fill fill-carbs"></div></div>
+                <span id="carbsRem" class="macro-rem">Zostało: 212 g</span>
+              </div>
             </div>
           </div>
         </div>
@@ -103,7 +113,14 @@
             <span class="tile-icon">📷</span>
             <div>
               <strong>Zrób zdjęcie</strong>
-              <small>Aparat telefonu</small>
+              <small>Danie na talerzu</small>
+            </div>
+          </button>
+          <button id="btnScanLabel" class="action-tile label-tile" type="button">
+            <span class="tile-icon">🏷️</span>
+            <div>
+              <strong>Skanuj etykietę</strong>
+              <small>Catering / tabela</small>
             </div>
           </button>
           <button id="btnGallery" class="action-tile" type="button">
@@ -117,7 +134,7 @@
             <span class="tile-icon">✨</span>
             <div>
               <strong>Opisz dla AI</strong>
-              <small>Lub wpisz ręcznie</small>
+              <small>Bez zdjęcia</small>
             </div>
           </button>
         </div>
@@ -126,10 +143,10 @@
         <input type="file" id="galleryInput" accept="image/*" hidden />
 
         <div class="section-header">
-          <h2>Zjedzone posiłki</h2>
+          <h2>Zjedzone posiłki <span id="mealCountBadge" class="badge">0</span></h2>
           <div class="header-right">
-            <button id="btnQuickManual" class="btn-secondary btn-xs" type="button">+ Wpis ręczny</button>
-            <span id="mealCountBadge" class="badge">0</span>
+            <button id="btnCopyYesterday" class="btn-secondary btn-xs" type="button" title="Skopiuj posiłki z poprzedniego dnia">📋 Z wczoraj</button>
+            <button id="btnQuickManual" class="btn-secondary btn-xs" type="button">+ Ręcznie</button>
           </div>
         </div>
         <div id="mealsList" class="meals-list"></div>
@@ -155,10 +172,10 @@
       <!-- TAB: SETTINGS -->
       <section id="tab-settings" class="tab-view">
         <div class="card settings-card">
-          <h2>Połączenie z Gemini API</h2>
+          <h2>Połączenie z Gemini API i Auto-retry</h2>
           <p class="muted">
             Klucz API wygenerujesz w <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.
-            Jest zapisywany <strong>wyłącznie lokalnie w pamięci tego urządzenia</strong> (IndexedDB) — nigdzie nie jest wysyłany poza bezpośrednim zapytaniem do Google Gemini.
+            Jest zapisywany <strong>wyłącznie lokalnie w pamięci tego urządzenia</strong> (IndexedDB).
           </p>
 
           <label class="field">
@@ -167,20 +184,33 @@
           </label>
 
           <label class="field">
-            <span>Model Gemini</span>
+            <span>Model główny Gemini</span>
             <select id="setModelSelect"></select>
           </label>
 
           <label class="field">
-            <span>Lub własna nazwa modelu (opcjonalnie)</span>
-            <input type="text" id="setCustomModel" placeholder="np. gemini-3.8-flash lub gemini-3.5-flash-lite" />
+            <span>Lub własna nazwa modelu głównego (opcjonalnie)</span>
+            <input type="text" id="setCustomModel" placeholder="np. gemini-3.8-flash lub gemini-2.5-flash" />
           </label>
+
+          <div class="sub-panel">
+            <label class="checkbox-field">
+              <input type="checkbox" id="setAutoRetry" />
+              <span><strong>Auto-retry:</strong> po 1 nieudanej próbie (np. 503/429) przełącz na model zapasowy</span>
+            </label>
+
+            <label class="field" id="fallbackModelField">
+              <span>Model zapasowy dla auto-retry</span>
+              <select id="setFallbackModelSelect"></select>
+            </label>
+          </div>
 
           <div class="row-actions">
             <button id="btnTestApi" class="btn-secondary" type="button">Testuj połączenie</button>
             <button id="btnClearApiKey" class="btn-danger-ghost" type="button">Usuń klucz</button>
           </div>
           <div id="apiTestBox" class="inline-box hidden"></div>
+          <small id="aiUsageDetailText" class="muted">Dzisiejsze zapytania AI: 0 (reset limitów Google ok. 9:00 PL)</small>
         </div>
 
         <div class="card settings-card">
@@ -211,16 +241,27 @@
 
           <label class="checkbox-field">
             <input type="checkbox" id="setSavePhotos" />
-            <span>Zapisuj skompresowane miniatury zdjęć lokalnie (~35 KB / zdjęcie)</span>
+            <span>Zapisuj skompresowane miniatury zdjęć lokalnie (~40 KB / zdjęcie)</span>
+          </label>
+
+          <label class="field">
+            <span>Automatyczne usuwanie starych miniatur (wpisy i makro zostają)</span>
+            <select id="setPhotoRetention">
+              <option value="0">Nigdy nie usuwaj miniatur</option>
+              <option value="14">Usuwaj miniatury starsze niż 14 dni</option>
+              <option value="30">Usuwaj miniatury starsze niż 30 dni (polecane)</option>
+              <option value="60">Usuwaj miniatury starsze niż 60 dni</option>
+              <option value="90">Usuwaj miniatury starsze niż 90 dni</option>
+            </select>
           </label>
 
           <button id="btnSaveSettings" class="btn-primary btn-full" type="button">Zapisz ustawienia</button>
         </div>
 
         <div class="card settings-card">
-          <h2>Prywatność i kopia zapasowa</h2>
+          <h2>Prywatność, pamięć i kopia zapasowa</h2>
           <p class="muted">
-            Dane są zapisane tylko w przeglądarce tego telefonu/komputera. Możesz ustawić opcjonalny lokalny PIN (ochrona przed osobami z dostępem do odblokowanego telefonu) oraz pobierać kopie zapasowe JSON.
+            Dane są zapisane wyłącznie w przeglądarce tego urządzenia. Możesz ustawić lokalny PIN oraz pobierać kopie zapasowe JSON.
           </p>
 
           <div class="row-actions">
@@ -233,6 +274,7 @@
           <div class="row-actions" style="margin-top:6px;">
             <button id="btnExportJson" class="btn-secondary btn-sm" type="button">Eksportuj kopię JSON</button>
             <button id="btnImportJson" class="btn-secondary btn-sm" type="button">Importuj kopię JSON</button>
+            <button id="btnPrunePhotosNow" class="btn-secondary btn-sm" type="button">Wyczyść stare miniatury</button>
             <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
           </div>
           <small id="storageInfoText" class="muted">Pamięć lokalna: obliczanie...</small>
@@ -270,11 +312,15 @@
       </div>
 
       <div class="modal-body">
-        <!-- Visible persistent error banner inside modal -->
         <div id="modalErrorBox" class="error-banner hidden"></div>
 
         <!-- Step 1: Input -->
         <div id="stepInput" class="modal-step">
+          <div class="mode-switch" role="tablist">
+            <button type="button" id="modeBtnMeal" class="mode-btn active" data-mode="meal">🍽️ Posiłek (talerz)</button>
+            <button type="button" id="modeBtnLabel" class="mode-btn" data-mode="label">🏷️ Etykieta / Catering</button>
+          </div>
+
           <div id="photoPreviewWrap" class="photo-preview-wrap hidden">
             <img id="photoPreviewImg" alt="Podgląd posiłku" />
             <button id="btnClearPhoto" class="btn-chip-danger" type="button">Usuń zdjęcie</button>
@@ -286,7 +332,7 @@
           </div>
 
           <label class="field">
-            <span>Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu, wymagane bez zdjęcia)</span>
+            <span id="aiNoteLabel">Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu, wymagane bez zdjęcia)</span>
             <textarea id="aiNoteInput" rows="3" placeholder="Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo: na patelni było 10 g oliwy"></textarea>
           </label>
 
@@ -303,12 +349,14 @@
           <div class="loader-box">
             <div class="spinner"></div>
             <p id="loadingText">Gemini analizuje posiłek...</p>
-            <small class="muted">Rozpoznawanie składników, porcji i etykiet</small>
+            <small id="loadingSubText" class="muted">Rozpoznawanie składników, porcji i etykiet</small>
           </div>
         </div>
 
         <!-- Step 2: Review / Manual Edit -->
         <div id="stepReview" class="modal-step hidden">
+          <div id="retryInfoBanner" class="info-banner hidden"></div>
+
           <div class="review-top">
             <img id="reviewThumb" class="review-thumb hidden" alt="Posiłek" />
             <div class="review-meta">
@@ -353,8 +401,8 @@
 
           <div class="ingredients-section">
             <div class="ing-header">
-              <span>Składniki (opcjonalnie)</span>
-              <button id="btnAddIngredient" class="btn-secondary btn-xs" type="button">+ Dodaj składnik</button>
+              <span>Składniki <small class="muted">(zmiana gramatury przelicza makro)</small></span>
+              <button id="btnAddIngredient" class="btn-secondary btn-xs" type="button">+ Dodaj</button>
             </div>
             <div id="ingredientsEditor" class="ing-list"></div>
           </div>

@@ -9,6 +9,8 @@
   const DEFAULT_SETTINGS = {
     gemini_api_key: "",
     gemini_model: "gemini-3.8-flash",
+    auto_retry_enabled: true,
+    fallback_model: "gemini-3.5-flash-lite",
     daily_kcal: 2200,
     daily_protein_g: 180,
     daily_fat_g: 70,
@@ -16,8 +18,21 @@
     custom_context:
       "Preferuję produkty pełnoziarniste, chudy nabiał (twaróg chudy, skyr, serek wiejski lekki) oraz posiłki o wysokiej zawartości białka. Zwracaj uwagę na ukryte tłuszcze (olej, masło, sosy).",
     save_photos: true,
+    photo_retention_days: 30,
     pin_hash: "",
+    ai_usage_date: "",
+    ai_usage_count: 0,
   };
+
+  const INT_KEYS = new Set([
+    "daily_kcal",
+    "daily_protein_g",
+    "daily_fat_g",
+    "daily_carbs_g",
+    "photo_retention_days",
+    "ai_usage_count",
+  ]);
+  const BOOL_KEYS = new Set(["save_photos", "auto_retry_enabled"]);
 
   let dbPromise = null;
 
@@ -87,6 +102,22 @@
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
+  /**
+   * Zwraca bieżącą datę w strefie America/Los_Angeles (reset limitów Gemini API o północy PT ≈ 9:00 PL).
+   */
+  function getApiQuotaDateIso() {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Los_Angeles",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
   async function getSettings() {
     const rows = await runTx(STORE_SETTINGS, "readonly", (store) => store.getAll());
     const merged = { ...DEFAULT_SETTINGS };
@@ -104,9 +135,9 @@
     Object.keys(DEFAULT_SETTINGS).forEach((key) => {
       if (Object.prototype.hasOwnProperty.call(updates, key)) {
         let val = updates[key];
-        if (["daily_kcal", "daily_protein_g", "daily_fat_g", "daily_carbs_g"].includes(key)) {
+        if (INT_KEYS.has(key)) {
           val = Math.max(0, Math.round(Number(val) || 0));
-        } else if (key === "save_photos") {
+        } else if (BOOL_KEYS.has(key)) {
           val = Boolean(val);
         } else {
           val = String(val ?? "").trim();
@@ -128,6 +159,22 @@
         })
     );
     return next;
+  }
+
+  async function getAiUsageToday() {
+    const s = await getSettings();
+    const todayPt = getApiQuotaDateIso();
+    if (s.ai_usage_date !== todayPt) {
+      return { date: todayPt, count: 0 };
+    }
+    return { date: todayPt, count: Math.max(0, Number(s.ai_usage_count) || 0) };
+  }
+
+  async function incrementAiUsage(delta = 1) {
+    const cur = await getAiUsageToday();
+    const nextCount = cur.count + Math.max(1, Number(delta) || 1);
+    await saveSettings({ ai_usage_date: cur.date, ai_usage_count: nextCount });
+    return { date: cur.date, count: nextCount };
   }
 
   function sanitizeMeal(data, existing = null) {
@@ -155,7 +202,8 @@
       confidence: String(data.confidence || existing?.confidence || "srednia"),
       notes: String(data.notes ?? existing?.notes ?? "").trim(),
       ingredients,
-      photo_data_url: data.photo_data_url !== undefined ? data.photo_data_url : existing?.photo_data_url || null,
+      photo_data_url:
+        data.photo_data_url !== undefined ? data.photo_data_url : existing?.photo_data_url || null,
       created_at: existing?.created_at || new Date().toISOString(),
     };
 
@@ -210,6 +258,49 @@
     });
   }
 
+  async function copyDayMeals(fromDate, toDate) {
+    const sourceMeals = await getMealsForDate(fromDate);
+    if (!sourceMeals.length) return 0;
+    // Preserve chronological order
+    const ordered = [...sourceMeals].reverse();
+    for (const m of ordered) {
+      const copy = { ...m };
+      delete copy.id;
+      delete copy.created_at;
+      copy.meal_date = toDate;
+      await addMeal(copy);
+    }
+    return ordered.length;
+  }
+
+  async function pruneOldPhotos(retentionDays) {
+    const days = Math.round(Number(retentionDays) || 0);
+    if (days <= 0) return 0;
+
+    const cutoff = new Date();
+    cutoff.setHours(12, 0, 0, 0);
+    cutoff.setDate(cutoff.getDate() - days);
+    const cutoffIso = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}-${String(cutoff.getDate()).padStart(2, "0")}`;
+
+    const all = await getAllMeals();
+    const toClean = all.filter((m) => m.photo_data_url && m.meal_date && m.meal_date < cutoffIso);
+    if (!toClean.length) return 0;
+
+    await openDb().then(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_MEALS, "readwrite");
+          const store = tx.objectStore(STORE_MEALS);
+          toClean.forEach((m) => {
+            store.put({ ...m, photo_data_url: null });
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        })
+    );
+    return toClean.length;
+  }
+
   async function getDailySummary(mealDate) {
     const meals = await getMealsForDate(mealDate);
     const totals = {
@@ -228,7 +319,14 @@
     all.forEach((m) => {
       if (!m.meal_date) return;
       if (!byDate[m.meal_date]) {
-        byDate[m.meal_date] = { meal_date: m.meal_date, kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0, meal_count: 0 };
+        byDate[m.meal_date] = {
+          meal_date: m.meal_date,
+          kcal: 0,
+          protein_g: 0,
+          fat_g: 0,
+          carbs_g: 0,
+          meal_count: 0,
+        };
       }
       const b = byDate[m.meal_date];
       b.kcal = round1(b.kcal + (Number(m.kcal) || 0));
@@ -250,7 +348,6 @@
       );
     }
 
-    // Recent unique meals
     const seen = new Set();
     const recentMeals = [];
     for (const m of all) {
@@ -266,11 +363,10 @@
 
   async function exportBackupJson() {
     const [settings, meals] = await Promise.all([getSettings(), getAllMeals()]);
-    // Exclude API key & PIN hash from exported backup for safety
     const safeSettings = { ...settings, gemini_api_key: "", pin_hash: "" };
     return {
       app: "CaloVision PWA",
-      version: 2,
+      version: 3,
       exported_at: new Date().toISOString(),
       settings: safeSettings,
       meals,
@@ -292,6 +388,8 @@
       const s = { ...backupObj.settings };
       delete s.gemini_api_key;
       delete s.pin_hash;
+      delete s.ai_usage_date;
+      delete s.ai_usage_count;
       await saveSettings(s);
     }
     return importedCount;
@@ -313,14 +411,19 @@
     DEFAULT_SETTINGS,
     getLocalTodayIso,
     getLocalTimeHm,
+    getApiQuotaDateIso,
     getSettings,
     saveSettings,
+    getAiUsageToday,
+    incrementAiUsage,
     addMeal,
     getMeal,
     updateMeal,
     deleteMeal,
     getAllMeals,
     getMealsForDate,
+    copyDayMeals,
+    pruneOldPhotos,
     getDailySummary,
     getHistoryStats,
     exportBackupJson,
