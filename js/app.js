@@ -15,8 +15,9 @@
     settings: { ...CaloDB.DEFAULT_SETTINGS },
     aiUsageToday: 0,
     dayData: null,
+    products: [],
 
-    // Modal state
+    // Meal modal state
     editingMealId: null,
     captureMode: "meal", // "meal" | "label"
     preferredSlot: null,
@@ -24,6 +25,21 @@
     pendingThumbDataUrl: null,
     baseAnalysis: null,
     currentMultiplier: 1.0,
+
+    // Barcode modal state
+    barcodeProduct: null,
+    barcodeLastCode: "",
+    barcodePurpose: "log", // "log" | "products"
+
+    // Quick-add product modal state
+    quickProduct: null,
+
+    // Product form modal state
+    editingProductId: null,
+    pfUnitType: "g",
+
+    // Voice target ("note" | "refine" | null)
+    voiceTarget: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -63,6 +79,28 @@
 
   function showRetryInfo(msg) {
     const box = $("retryInfoBanner");
+    if (!msg) {
+      box.textContent = "";
+      box.classList.add("hidden");
+      return;
+    }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+
+  function showBarcodeError(msg) {
+    const box = $("barcodeErrorBox");
+    if (!msg) {
+      box.textContent = "";
+      box.classList.add("hidden");
+      return;
+    }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+
+  function showProdFormError(msg) {
+    const box = $("prodFormError");
     if (!msg) {
       box.textContent = "";
       box.classList.add("hidden");
@@ -151,23 +189,37 @@
     $("dateHumanLabel").textContent = formatDateHuman(isoDate);
     state.dayData = await CaloDB.getDailySummary(isoDate);
     renderDashboard();
+    if (window.CaloPro && typeof window.CaloPro.onDayLoaded === "function") {
+      window.CaloPro.onDayLoaded(isoDate).catch(() => {});
+    }
+  }
+
+  async function loadProducts() {
+    state.products = await CaloDB.getProducts();
+    renderProductsList();
   }
 
   async function loadHistory() {
     const data = await CaloDB.getHistoryStats(14);
     renderHistoryChart(data.timeline);
     renderRecentMeals(data.recent_meals);
+    if (window.CaloPro && typeof window.CaloPro.onHistoryOpened === "function") {
+      await window.CaloPro.onHistoryOpened();
+    }
   }
 
   // ---------- RENDERERS ----------
-  function populateSlotsSelect() {
-    const sel = $("mealSlotSelect");
-    sel.innerHTML = "";
-    MEAL_SLOTS.forEach((slot) => {
-      const opt = document.createElement("option");
-      opt.value = slot;
-      opt.textContent = slot;
-      sel.appendChild(opt);
+  function populateAllSlotSelects() {
+    ["mealSlotSelect", "barcodeSlotSelect", "quickProdSlotSelect"].forEach((id) => {
+      const sel = $(id);
+      if (!sel) return;
+      sel.innerHTML = "";
+      MEAL_SLOTS.forEach((slot) => {
+        const opt = document.createElement("option");
+        opt.value = slot;
+        opt.textContent = slot;
+        sel.appendChild(opt);
+      });
     });
   }
 
@@ -277,12 +329,11 @@
       container.innerHTML = `
         <div class="empty-state">
           Brak zapisanych posiłków na ten dzień.<br/>
-          Kliknij <strong>Zrób zdjęcie</strong>, <strong>Skanuj etykietę</strong>, <strong>📋 Z wczoraj</strong> lub <strong>+ Ręcznie</strong>.
+          Użyj <strong>Zrób zdjęcie</strong>, <strong>Skanuj EAN</strong>, <strong>Dyktuj AI</strong> albo <strong>⭐ Ulubione</strong>.
         </div>`;
       return;
     }
 
-    // Group meals by slot in canonical order
     const grouped = new Map();
     MEAL_SLOTS.forEach((s) => grouped.set(s, []));
     meals.forEach((m) => {
@@ -319,6 +370,582 @@
     });
   }
 
+  // ---------- FAVORITE / STAPLE PRODUCTS UI ----------
+  function renderProductsList() {
+    const q = ($("productsSearchInput").value || "").trim().toLowerCase();
+    const list = state.products.filter((p) => {
+      if (!q) return true;
+      return (
+        (p.name || "").toLowerCase().includes(q) ||
+        (p.brand || "").toLowerCase().includes(q) ||
+        (p.barcode || "").toLowerCase().includes(q)
+      );
+    });
+
+    $("productsCountBadge").textContent = state.products.length;
+    const container = $("productsList");
+
+    if (!state.products.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          Brak zapisanych stałych produktów.<br/>
+          Kliknij <strong>+ Dodaj produkt</strong> albo <strong>║█║ Skanuj kod EAN</strong>, żeby dodać swoje ulubione produkty i logować je w 2 kliknięcia bez AI.
+        </div>`;
+      return;
+    }
+
+    if (!list.length) {
+      container.innerHTML = `<div class="empty-state">Brak produktów pasujących do „${escapeHtml(q)}”.</div>`;
+      return;
+    }
+
+    container.innerHTML = "";
+    list.forEach((p) => {
+      const defCalc = CaloDB.computeProductMacros(p, p.default_amount);
+      const baseDesc =
+        p.unit_type === "piece"
+          ? `1 ${p.unit_label}${p.unit_weight_g ? ` (${p.unit_weight_g} g)` : ""}: ${Math.round(p.kcal)} kcal`
+          : `100 g: ${Math.round(p.kcal)} kcal`;
+      const defDesc =
+        p.unit_type === "piece"
+          ? `${p.default_amount} ${p.unit_label}`
+          : `${p.default_amount} g`;
+
+      const card = document.createElement("div");
+      card.className = "product-card";
+      card.innerHTML = `
+        <div class="product-card-top">
+          <div class="product-meta">
+            <div class="product-title">${escapeHtml(p.name)}${p.brand ? ` <span class="muted">(${escapeHtml(p.brand)})</span>` : ""}</div>
+            <div class="product-sub">${escapeHtml(baseDesc)} • Domyślnie: <strong>${escapeHtml(defDesc)} = ${Math.round(defCalc.kcal)} kcal</strong></div>
+            <div class="macro-pills">
+              <span class="pill pill-p">B: ${round1(defCalc.protein_g)}g</span>
+              <span class="pill pill-f">T: ${round1(defCalc.fat_g)}g</span>
+              <span class="pill pill-c">W: ${round1(defCalc.carbs_g)}g</span>
+            </div>
+          </div>
+          <button class="btn-primary btn-sm" type="button" data-act="quick-add">+ Dodaj</button>
+        </div>
+        <div class="product-card-footer">
+          <span>${p.barcode ? `<span class="ean-tag">EAN: ${escapeHtml(p.barcode)}</span>` : `<span class="muted">Użyto: ${p.use_count || 0}×</span>`}</span>
+          <div class="meal-actions">
+            <button class="btn-secondary btn-xs" type="button" data-act="edit">Edytuj</button>
+            <button class="btn-danger-ghost" type="button" data-act="delete">Usuń</button>
+          </div>
+        </div>
+      `;
+
+      card.querySelector('[data-act="quick-add"]').onclick = () => openQuickProductModal(p);
+      card.querySelector('[data-act="edit"]').onclick = () => openProductFormModal(p);
+      card.querySelector('[data-act="delete"]').onclick = async () => {
+        if (!confirm(`Usunąć „${p.name}” ze stałych produktów?`)) return;
+        await CaloDB.deleteProduct(p.id);
+        showToast("Usunięto produkt");
+        await loadProducts();
+      };
+      container.appendChild(card);
+    });
+  }
+
+  function openQuickProductModal(product) {
+    state.quickProduct = product;
+    $("quickProdTitle").textContent = product.name;
+    const baseText =
+      product.unit_type === "piece"
+        ? `Wartości bazowe dla 1 ${product.unit_label}${product.unit_weight_g ? ` (${product.unit_weight_g} g)` : ""}: ${Math.round(product.kcal)} kcal • B: ${product.protein_g}g • T: ${product.fat_g}g • W: ${product.carbs_g}g`
+        : `Wartości bazowe na 100 g: ${Math.round(product.kcal)} kcal • B: ${product.protein_g}g • T: ${product.fat_g}g • W: ${product.carbs_g}g`;
+    $("quickProdBaseInfo").textContent = baseText;
+
+    $("quickProdQtyLabel").textContent =
+      product.unit_type === "piece" ? `Ilość (${product.unit_label})` : "Waga (g)";
+    $("quickProdQtyInput").step = product.unit_type === "piece" ? "0.5" : "5";
+    $("quickProdQtyInput").value = product.default_amount;
+    $("quickProdSlotSelect").value = guessDefaultSlot();
+
+    // Quick preset chips
+    const chipsBox = $("quickProdChips");
+    chipsBox.innerHTML = "";
+    const presets =
+      product.unit_type === "piece"
+        ? [0.5, 1, 2, 3, 4]
+        : Array.from(new Set([50, 100, 150, 200, 250, product.default_amount]))
+            .filter((v) => v > 0)
+            .sort((a, b) => a - b)
+            .slice(0, 6);
+
+    presets.forEach((val) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip" + (Number(val) === Number(product.default_amount) ? " active" : "");
+      btn.textContent = product.unit_type === "piece" ? `${val} ${product.unit_label}` : `${val} g`;
+      btn.onclick = () => {
+        $("quickProdQtyInput").value = val;
+        chipsBox.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+        updateQuickProdLiveMacros();
+      };
+      chipsBox.appendChild(btn);
+    });
+
+    updateQuickProdLiveMacros();
+    $("quickProductModal").classList.remove("hidden");
+  }
+
+  function updateQuickProdLiveMacros() {
+    if (!state.quickProduct) return;
+    const qty = Number($("quickProdQtyInput").value) || 0;
+    const calc = CaloDB.computeProductMacros(state.quickProduct, qty);
+    $("qpCalcKcal").textContent = Math.round(calc.kcal);
+    $("qpCalcP").textContent = `${calc.protein_g} g`;
+    $("qpCalcF").textContent = `${calc.fat_g} g`;
+    $("qpCalcC").textContent = `${calc.carbs_g} g`;
+  }
+
+  function closeQuickProductModal() {
+    $("quickProductModal").classList.add("hidden");
+    state.quickProduct = null;
+  }
+
+  async function confirmQuickProductAdd() {
+    if (!state.quickProduct) return;
+    const p = state.quickProduct;
+    const qty = Number($("quickProdQtyInput").value) || 0;
+    if (qty <= 0) {
+      showToast("Wpisz ilość większą od 0.");
+      return;
+    }
+    const calc = CaloDB.computeProductMacros(p, qty);
+    const amountDesc = p.unit_type === "piece" ? `${calc.amount} ${p.unit_label}` : `${calc.amount} g`;
+
+    await CaloDB.addMeal({
+      meal_date: state.currentDate,
+      slot: $("quickProdSlotSelect").value,
+      meal_name: `${p.name} (${amountDesc})`,
+      total_weight_g: calc.total_weight_g,
+      kcal: calc.kcal,
+      protein_g: calc.protein_g,
+      fat_g: calc.fat_g,
+      carbs_g: calc.carbs_g,
+      confidence: "wysoka",
+      notes: p.brand ? `Stały produkt (${p.brand})` : "Stały produkt",
+      ingredients: [
+        {
+          name: p.name,
+          weight_g: calc.total_weight_g || calc.amount,
+          kcal: calc.kcal,
+          protein_g: calc.protein_g,
+          fat_g: calc.fat_g,
+          carbs_g: calc.carbs_g,
+        },
+      ],
+      photo_data_url: null,
+    });
+    await CaloDB.incrementProductUsage(p.id);
+    closeQuickProductModal();
+    await loadProducts();
+    await loadDay(state.currentDate);
+    showToast(`Dodano „${p.name}” (${Math.round(calc.kcal)} kcal)`);
+  }
+
+  // ---------- CREATE / EDIT PRODUCT FORM ----------
+  function setPfUnitType(type) {
+    state.pfUnitType = type === "piece" ? "piece" : "g";
+    $("pfUnitG").classList.toggle("active", state.pfUnitType === "g");
+    $("pfUnitPiece").classList.toggle("active", state.pfUnitType === "piece");
+    $("pfPieceFields").classList.toggle("hidden", state.pfUnitType !== "piece");
+
+    if (state.pfUnitType === "piece") {
+      const lbl = $("pfUnitLabel").value.trim() || "szt.";
+      $("pfDefaultAmtLabel").textContent = `Domyślna ilość przy dodawaniu (${lbl})`;
+      $("pfMacroHeading").textContent = `Wartości odżywcze dla 1 ${lbl}:`;
+    } else {
+      $("pfDefaultAmtLabel").textContent = "Domyślna porcja przy dodawaniu (g)";
+      $("pfMacroHeading").textContent = "Wartości odżywcze na 100 g:";
+    }
+  }
+
+  function openProductFormModal(product = null, prefill = null) {
+    showProdFormError("");
+    state.editingProductId = product ? product.id : null;
+    $("prodFormTitle").textContent = product ? "Edytuj stały produkt" : "Nowy stały produkt";
+
+    const src = product || prefill || {};
+    $("pfName").value = src.name || "";
+    $("pfBrand").value = src.brand || "";
+    $("pfBarcode").value = src.barcode || "";
+    $("pfUnitLabel").value = src.unit_label && src.unit_type === "piece" ? src.unit_label : "szt.";
+    $("pfUnitWeight").value = src.unit_weight_g && src.unit_type === "piece" ? src.unit_weight_g : "";
+    setPfUnitType(src.unit_type || "g");
+    $("pfDefaultAmt").value = src.default_amount || (state.pfUnitType === "piece" ? 1 : 100);
+    $("pfKcal").value = src.kcal ?? "";
+    $("pfProtein").value = src.protein_g ?? "";
+    $("pfFat").value = src.fat_g ?? "";
+    $("pfCarbs").value = src.carbs_g ?? "";
+
+    $("productFormModal").classList.remove("hidden");
+    setTimeout(() => $("pfName").focus(), 40);
+  }
+
+  function closeProductFormModal() {
+    $("productFormModal").classList.add("hidden");
+    state.editingProductId = null;
+    showProdFormError("");
+  }
+
+  async function handleSaveProductForm() {
+    showProdFormError("");
+    const name = $("pfName").value.trim();
+    if (!name) {
+      showProdFormError("Wpisz nazwę produktu.");
+      return;
+    }
+
+    const payload = {
+      name,
+      brand: $("pfBrand").value.trim(),
+      barcode: CaloBarcode.cleanBarcode($("pfBarcode").value),
+      unit_type: state.pfUnitType,
+      unit_label: state.pfUnitType === "piece" ? $("pfUnitLabel").value.trim() || "szt." : "g",
+      unit_weight_g: state.pfUnitType === "piece" ? Number($("pfUnitWeight").value) || 0 : 100,
+      default_amount: Number($("pfDefaultAmt").value) || (state.pfUnitType === "piece" ? 1 : 100),
+      kcal: Number($("pfKcal").value) || 0,
+      protein_g: Number($("pfProtein").value) || 0,
+      fat_g: Number($("pfFat").value) || 0,
+      carbs_g: Number($("pfCarbs").value) || 0,
+    };
+
+    try {
+      if (state.editingProductId) {
+        await CaloDB.updateProduct(state.editingProductId, payload);
+        showToast("Zaktualizowano produkt");
+      } else {
+        await CaloDB.addProduct(payload);
+        showToast(`Dodano „${name}” do Ulubionych`);
+      }
+      closeProductFormModal();
+      await loadProducts();
+    } catch (err) {
+      showProdFormError("Błąd zapisu produktu: " + (err.message || err));
+    }
+  }
+
+  // ---------- BARCODE SCANNER MODAL ----------
+  function showBarcodeStep(stepId) {
+    ["barcodeStepScan", "barcodeStepLoading", "barcodeStepNotFound", "barcodeStepFound"].forEach((id) => {
+      $(id).classList.toggle("hidden", id !== stepId);
+    });
+  }
+
+  async function openBarcodeModal(purpose = "log") {
+    state.barcodePurpose = purpose;
+    state.barcodeProduct = null;
+    state.barcodeLastCode = "";
+    showBarcodeError("");
+    $("manualEanInput").value = "";
+    $("btnBarcodeTorch").classList.add("hidden");
+    $("btnBarcodeTorch").classList.remove("active");
+    $("barcodeFallbackReader").classList.add("hidden");
+
+    showBarcodeStep("barcodeStepScan");
+    $("barcodeModal").classList.remove("hidden");
+    await startScannerInsideModal();
+  }
+
+  async function startScannerInsideModal() {
+    showBarcodeError("");
+    showBarcodeStep("barcodeStepScan");
+    try {
+      await CaloBarcode.startCameraScanner({
+        videoEl: $("barcodeVideo"),
+        fallbackContainerId: "barcodeFallbackReader",
+        onStatus: (msg) => {
+          $("barcodeStatusText").textContent = msg;
+        },
+        onTorchSupport: (supported, active) => {
+          $("btnBarcodeTorch").classList.toggle("hidden", !supported);
+          $("btnBarcodeTorch").classList.toggle("active", Boolean(active));
+        },
+        onDetected: (code) => {
+          handleBarcodeLookup(code);
+        },
+      });
+    } catch (err) {
+      $("barcodeStatusText").textContent = "Aparat niedostępny — wpisz kod EAN ręcznie poniżej.";
+      showBarcodeError(err.message || "Nie udało się uruchomić aparatu.");
+    }
+  }
+
+  async function closeBarcodeModal() {
+    await CaloBarcode.stopCameraScanner();
+    $("barcodeModal").classList.add("hidden");
+    showBarcodeError("");
+  }
+
+  async function handleBarcodeLookup(rawCode) {
+    showBarcodeError("");
+    const code = CaloBarcode.cleanBarcode(rawCode);
+    if (!code || code.length < 6) {
+      showBarcodeError("Wpisz poprawny kod kreskowy (min. 6 cyfr).");
+      return;
+    }
+
+    await CaloBarcode.stopCameraScanner();
+    state.barcodeLastCode = code;
+    $("barcodeLoadingText").textContent = `Szukam kodu ${code}...`;
+    showBarcodeStep("barcodeStepLoading");
+
+    try {
+      // 1. Check local favorites first (instant, offline!)
+      const localProd = await CaloDB.getProductByBarcode(code);
+      if (localProd) {
+        state.barcodeProduct = { ...localProd, source: "local" };
+        renderBarcodeFound(state.barcodeProduct);
+        showBarcodeStep("barcodeStepFound");
+        return;
+      }
+
+      // 2. Query Open Food Facts API v2 (free, 0 Gemini calls)
+      const offProd = await CaloBarcode.lookupOpenFoodFacts(code);
+      if (!offProd) {
+        $("barcodeNotFoundCode").textContent = `Kod ${code}`;
+        showBarcodeStep("barcodeStepNotFound");
+        return;
+      }
+
+      state.barcodeProduct = offProd;
+      renderBarcodeFound(offProd);
+      showBarcodeStep("barcodeStepFound");
+    } catch (err) {
+      showBarcodeError(err.message || "Błąd podczas wyszukiwania kodu EAN.");
+      showBarcodeStep("barcodeStepScan");
+    }
+  }
+
+  function renderBarcodeFound(prod) {
+    const isLocal = prod.source === "local";
+    $("barcodeSourceBadge").textContent = isLocal
+      ? "⭐ Z Twoich Ulubionych (offline)"
+      : "🌐 Open Food Facts (0 AI)";
+    $("barcodeFoundName").textContent = prod.name;
+    $("barcodeFoundSub").textContent = [prod.brand, prod.quantity_label, `EAN: ${prod.barcode}`]
+      .filter(Boolean)
+      .join(" • ");
+
+    $("barcodeFoundPer100").textContent =
+      prod.unit_type === "piece"
+        ? `1 ${prod.unit_label}: ${Math.round(prod.kcal)} kcal (B:${prod.protein_g}g T:${prod.fat_g}g W:${prod.carbs_g}g)`
+        : `100 g: ${Math.round(prod.kcal)} kcal (B:${prod.protein_g}g T:${prod.fat_g}g W:${prod.carbs_g}g)`;
+
+    const imgEl = $("barcodeFoundImg");
+    if (prod.image_url) {
+      imgEl.src = prod.image_url;
+      imgEl.classList.remove("hidden");
+    } else {
+      imgEl.classList.add("hidden");
+    }
+
+    $("barcodeQtyLabel").textContent =
+      prod.unit_type === "piece" ? `Zjedzona ilość (${prod.unit_label})` : "Zjedzona waga (g)";
+    $("barcodeQtyInput").step = prod.unit_type === "piece" ? "0.5" : "5";
+    $("barcodeQtyInput").value = prod.default_amount || 100;
+    $("barcodeSlotSelect").value = guessDefaultSlot();
+
+    // Hide "Save to favorites" checkbox if already in local favorites
+    $("barcodeSaveFavWrap").classList.toggle("hidden", isLocal);
+    $("barcodeSaveFavCheck").checked = true;
+
+    // Smart portion chips
+    const chipsBox = $("barcodeQtyChips");
+    chipsBox.innerHTML = "";
+    const chipItems = [];
+    if (prod.unit_type === "piece") {
+      [0.5, 1, 2, 3].forEach((v) => chipItems.push({ label: `${v} ${prod.unit_label}`, val: v }));
+    } else {
+      chipItems.push({ label: "100 g", val: 100 });
+      if (prod.package_g && prod.package_g !== 100 && prod.package_g <= 1500) {
+        chipItems.push({ label: `Całe (${prod.package_g} g)`, val: prod.package_g });
+        const half = Math.round(prod.package_g / 2);
+        if (half !== 100 && half > 15) {
+          chipItems.push({ label: `½ (${half} g)`, val: half });
+        }
+      }
+      if (prod.serving_g && prod.serving_g !== 100 && prod.serving_g !== prod.package_g) {
+        chipItems.push({ label: `Porcja (${prod.serving_g} g)`, val: prod.serving_g });
+      }
+      if (chipItems.length < 3) {
+        [150, 200, 250].forEach((v) => {
+          if (!chipItems.some((c) => c.val === v)) chipItems.push({ label: `${v} g`, val: v });
+        });
+      }
+    }
+
+    const defVal = Number($("barcodeQtyInput").value);
+    chipItems.slice(0, 5).forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip" + (item.val === defVal ? " active" : "");
+      btn.textContent = item.label;
+      btn.onclick = () => {
+        $("barcodeQtyInput").value = item.val;
+        chipsBox.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+        updateBarcodeLiveMacros();
+      };
+      chipsBox.appendChild(btn);
+    });
+
+    $("btnBarcodeConfirmAdd").textContent =
+      state.barcodePurpose === "products" ? "Zapisz w Ulubionych" : "Dodaj do dziennika";
+
+    updateBarcodeLiveMacros();
+  }
+
+  function updateBarcodeLiveMacros() {
+    if (!state.barcodeProduct) return;
+    const qty = Number($("barcodeQtyInput").value) || 0;
+    const calc = CaloDB.computeProductMacros(state.barcodeProduct, qty);
+    $("bcCalcKcal").textContent = Math.round(calc.kcal);
+    $("bcCalcP").textContent = `${calc.protein_g} g`;
+    $("bcCalcF").textContent = `${calc.fat_g} g`;
+    $("bcCalcC").textContent = `${calc.carbs_g} g`;
+  }
+
+  async function confirmBarcodeAction() {
+    const p = state.barcodeProduct;
+    if (!p) return;
+    const qty = Number($("barcodeQtyInput").value) || 0;
+    if (qty <= 0) {
+      showBarcodeError("Wpisz ilość większą od 0.");
+      return;
+    }
+
+    // Save to favorites if requested or if launched from Products tab
+    let savedLocalId = p.source === "local" ? p.id : null;
+    if (!savedLocalId && ($("barcodeSaveFavCheck").checked || state.barcodePurpose === "products")) {
+      const created = await CaloDB.addProduct({
+        name: p.name,
+        brand: p.brand,
+        barcode: p.barcode,
+        unit_type: p.unit_type || "g",
+        unit_label: p.unit_label || "g",
+        unit_weight_g: p.unit_weight_g || 100,
+        default_amount: qty,
+        kcal: p.kcal,
+        protein_g: p.protein_g,
+        fat_g: p.fat_g,
+        carbs_g: p.carbs_g,
+      });
+      savedLocalId = created.id;
+    }
+
+    if (state.barcodePurpose === "products") {
+      await closeBarcodeModal();
+      await loadProducts();
+      showToast(`Zapisano „${p.name}” w Ulubionych`);
+      return;
+    }
+
+    const calc = CaloDB.computeProductMacros(p, qty);
+    const amountDesc = p.unit_type === "piece" ? `${calc.amount} ${p.unit_label}` : `${calc.amount} g`;
+
+    await CaloDB.addMeal({
+      meal_date: state.currentDate,
+      slot: $("barcodeSlotSelect").value,
+      meal_name: `${p.name} (${amountDesc})`,
+      total_weight_g: calc.total_weight_g,
+      kcal: calc.kcal,
+      protein_g: calc.protein_g,
+      fat_g: calc.fat_g,
+      carbs_g: calc.carbs_g,
+      confidence: "wysoka",
+      notes: p.source === "local" ? `EAN ${p.barcode} (Ulubione)` : `EAN ${p.barcode} (Open Food Facts)`,
+      ingredients: [
+        {
+          name: p.name,
+          weight_g: calc.total_weight_g || calc.amount,
+          kcal: calc.kcal,
+          protein_g: calc.protein_g,
+          fat_g: calc.fat_g,
+          carbs_g: calc.carbs_g,
+        },
+      ],
+      photo_data_url: null,
+    });
+
+    if (savedLocalId) {
+      await CaloDB.incrementProductUsage(savedLocalId);
+    }
+
+    await closeBarcodeModal();
+    await loadProducts();
+    await loadDay(state.currentDate);
+    showToast(`Dodano „${p.name}” (${Math.round(calc.kcal)} kcal)`);
+  }
+
+  // ---------- VOICE DICTATION (WEB SPEECH API) ----------
+  function resetVoiceUi() {
+    state.voiceTarget = null;
+    $("btnVoiceNote").classList.remove("recording");
+    $("btnVoiceNote").textContent = "🎤 Dyktuj";
+    $("btnVoiceRefine").classList.remove("recording");
+    $("voiceLiveStatus").classList.add("hidden");
+  }
+
+  function toggleVoiceDictation(target) {
+    if (CaloVoice.listening()) {
+      CaloVoice.stop();
+      resetVoiceUi();
+      return;
+    }
+
+    if (!CaloVoice.isSupported()) {
+      showModalError(
+        "Ta przeglądarka nie obsługuje dyktowania głosowego (Web Speech API). Użyj Chrome na Androidzie lub komputerze."
+      );
+      return;
+    }
+
+    showModalError("");
+    state.voiceTarget = target;
+    const isNote = target === "note";
+    const inputEl = isNote ? $("aiNoteInput") : $("refineInput");
+    const existingPrefix = inputEl.value.trim();
+
+    CaloVoice.start({
+      onStart: () => {
+        if (isNote) {
+          $("btnVoiceNote").classList.add("recording");
+          $("btnVoiceNote").textContent = "⏹ Stop";
+          $("voiceLiveStatus").classList.remove("hidden");
+          $("voiceLiveText").textContent = "Słucham po polsku... mów teraz";
+        } else {
+          $("btnVoiceRefine").classList.add("recording");
+          showToast("Słucham korekty po polsku...");
+        }
+      },
+      onInterim: (text) => {
+        if (isNote) {
+          $("voiceLiveText").textContent = text || "Słucham po polsku...";
+        } else if (text) {
+          inputEl.value = existingPrefix ? `${existingPrefix} ${text}` : text;
+        }
+      },
+      onResult: (finalText) => {
+        inputEl.value = existingPrefix ? `${existingPrefix} ${finalText}` : finalText;
+        if (isNote && state.settings.voice_auto_send && finalText.length >= 3) {
+          setTimeout(() => runAiAnalysis(false), 250);
+        } else if (!isNote && state.settings.voice_auto_send && finalText.length >= 3) {
+          setTimeout(() => runAiAnalysis(true), 250);
+        }
+      },
+      onError: (msg) => {
+        showModalError(msg);
+      },
+      onEnd: () => {
+        resetVoiceUi();
+      },
+    });
+  }
+
+  // ---------- HISTORY & SETTINGS RENDERERS ----------
   function renderHistoryChart(timeline) {
     const box = $("historyChart");
     const goal = Math.max(1, Number(state.settings.daily_kcal) || 2200);
@@ -469,6 +1096,7 @@
 
     $("setCustomModel").value = matchedPrimary ? "" : s.gemini_model || "";
     $("setAutoRetry").checked = Boolean(s.auto_retry_enabled);
+    $("setVoiceAutoSend").checked = Boolean(s.voice_auto_send);
     syncFallbackSelectVisibility();
 
     $("setKcal").value = s.daily_kcal;
@@ -493,7 +1121,7 @@
     }
   }
 
-  // ---------- MODAL FLOW ----------
+  // ---------- MEAL MODAL FLOW ----------
   function showModalStep(stepId) {
     ["stepInput", "stepLoading", "stepReview"].forEach((id) => {
       $(id).classList.toggle("hidden", id !== stepId);
@@ -508,17 +1136,19 @@
     if (state.captureMode === "label") {
       $("aiNoteLabel").textContent = "Opcjonalnie: zjedzona porcja (np. połowa opakowania, 150 g)";
       $("aiNoteInput").placeholder =
-        "Zostaw puste dla całego pudełka/opakowania albo wpisz np. 'zjadłem 150 g z tego opakowania'";
+        "Zostaw puste dla całego pudełka/opakowania albo wpisz/podyktuj np. 'zjadłem 150 g'";
       $("btnRunAi").textContent = "🏷️ Odczytaj etykietę z Gemini AI";
     } else {
-      $("aiNoteLabel").textContent = "Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu, wymagane bez zdjęcia)";
+      $("aiNoteLabel").textContent = "Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu)";
       $("aiNoteInput").placeholder =
-        "Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo: na patelni było 10 g oliwy";
+        "Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo podyktuj głosowo...";
       $("btnRunAi").textContent = "✨ Analizuj z Gemini AI";
     }
   }
 
   function resetModalState() {
+    CaloVoice.stop();
+    resetVoiceUi();
     state.editingMealId = null;
     state.preferredSlot = null;
     state.pendingAiBase64 = null;
@@ -529,12 +1159,13 @@
     showRetryInfo("");
   }
 
-  async function openCaptureModal(file = null, mode = "meal", preferredSlot = null) {
+  async function openCaptureModal(file = null, mode = "meal", preferredSlot = null, autoVoice = false) {
     resetModalState();
     state.preferredSlot = preferredSlot;
     setCaptureMode(mode);
 
-    $("modalTitle").textContent = mode === "label" ? "Skanuj etykietę / catering" : "Nowy posiłek AI";
+    $("modalTitle").textContent =
+      mode === "label" ? "Skanuj etykietę / catering" : autoVoice ? "Dyktuj posiłek dla AI" : "Nowy posiłek AI";
     $("aiNoteInput").value = "";
     $("refineInput").value = "";
     $("refineBox").classList.remove("hidden");
@@ -549,6 +1180,10 @@
 
     showModalStep("stepInput");
     $("mealModal").classList.remove("hidden");
+
+    if (autoVoice) {
+      toggleVoiceDictation("note");
+    }
   }
 
   function openManualModal(preferredSlot = null) {
@@ -596,6 +1231,8 @@
   }
 
   function closeModal() {
+    CaloVoice.stop();
+    resetVoiceUi();
     $("mealModal").classList.add("hidden");
     showModalError("");
     showRetryInfo("");
@@ -622,8 +1259,11 @@
   }
 
   async function runAiAnalysis(isRefine = false) {
+    CaloVoice.stop();
+    resetVoiceUi();
     showModalError("");
     showRetryInfo("");
+
     const apiKey = state.settings.gemini_api_key;
     if (!apiKey) {
       showModalError("Brak zapisanego klucza Gemini API. Wejdź w Ustawienia, wklej klucz i kliknij „Zapisz ustawienia”.");
@@ -634,11 +1274,11 @@
     const correction = $("refineInput").value.trim();
 
     if (isRefine && !correction) {
-      showModalError("Wpisz korektę w polu obok przycisku, np. „to był skyr” albo „bez oliwy”.");
+      showModalError("Wpisz lub podyktuj korektę, np. „to był skyr” albo „bez oliwy”.");
       return;
     }
     if (!isRefine && !state.pendingAiBase64 && !note) {
-      showModalError("Dodaj zdjęcie posiłku albo wpisz jego opis tekstowy powyżej.");
+      showModalError("Dodaj zdjęcie posiłku albo wpisz/podyktuj jego opis powyżej.");
       return;
     }
 
@@ -743,9 +1383,6 @@
     ingredients.forEach((ing) => list.appendChild(createIngredientRow(ing)));
   }
 
-  /**
-   * Wiersz składnika z automatycznym proporcjonalnym przeliczaniem makro po zmianie wagi (g).
-   */
   function createIngredientRow(ing = { name: "", weight_g: 100, kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0 }) {
     const row = document.createElement("div");
     row.className = "ing-row";
@@ -782,7 +1419,6 @@
     const fInp = row.querySelector(".ing-f");
     const cInp = row.querySelector(".ing-c");
 
-    // Proporcjonalne skalowanie po zmianie gramatury
     wInp.addEventListener("input", () => {
       const baseW = Number(row.dataset.baseW) || 0;
       const newW = Number(wInp.value);
@@ -796,7 +1432,6 @@
       recalcTotalsFromIngredients();
     });
 
-    // Ręczna zmiana kcal lub makro aktualizuje bazę dla tego składnika
     const syncBaseFromManualMacro = () => {
       const curW = Number(wInp.value);
       if (Number.isFinite(curW) && curW > 0) {
@@ -917,6 +1552,32 @@
     }
   }
 
+  async function handleSaveCurrentMealAsFavorite() {
+    const data = collectReviewData();
+    if (!data.meal_name.trim()) {
+      showModalError("Wpisz najpierw nazwę posiłku.");
+      return;
+    }
+    const useGrams = data.total_weight_g > 0;
+    const factor = useGrams ? 100 / data.total_weight_g : 1;
+
+    await CaloDB.addProduct({
+      name: data.meal_name,
+      brand: "",
+      barcode: "",
+      unit_type: useGrams ? "g" : "piece",
+      unit_label: useGrams ? "g" : "porcja",
+      unit_weight_g: useGrams ? 100 : data.total_weight_g || 0,
+      default_amount: useGrams ? data.total_weight_g : 1,
+      kcal: round1(data.kcal * factor),
+      protein_g: round1(data.protein_g * factor),
+      fat_g: round1(data.fat_g * factor),
+      carbs_g: round1(data.carbs_g * factor),
+    });
+    await loadProducts();
+    showToast(`Zapisano „${data.meal_name}” w Ulubionych!`);
+  }
+
   async function handleDeleteMeal(mealId) {
     if (!confirm("Usunąć ten posiłek?")) return;
     await CaloDB.deleteMeal(mealId);
@@ -984,6 +1645,7 @@
       b.classList.toggle("active", b.dataset.tab === tabName);
     });
 
+    if (tabName === "products") loadProducts();
     if (tabName === "history") loadHistory();
     if (tabName === "settings") renderSettingsUI();
   }
@@ -1055,29 +1717,76 @@
       if (e.target === $("photoLightbox")) closeLightbox();
     };
 
-    // Quick actions
+    // Quick actions on Today tab
     $("btnCamera").onclick = () => {
       setCaptureMode("meal");
       $("cameraInput").click();
     };
+    $("btnBarcode").onclick = () => openBarcodeModal("log");
     $("btnScanLabel").onclick = () => {
       setCaptureMode("label");
       $("cameraInput").click();
     };
-    $("btnGallery").onclick = () => {
-      setCaptureMode("meal");
-      $("galleryInput").click();
-    };
-    $("btnTextLog").onclick = () => openCaptureModal(null, "meal");
+    $("btnVoiceLog").onclick = () => openCaptureModal(null, "meal", null, true);
+    $("btnQuickFavorites").onclick = () => switchTab("products");
+    $("btnGallery").onclick = () => openCaptureModal(null, "meal");
     $("fabCapture").onclick = () => openCaptureModal(null, "meal");
     $("btnQuickManual").onclick = () => openManualModal(null);
     $("btnCopyYesterday").onclick = handleCopyYesterday;
 
+    // Products tab controls
+    $("productsSearchInput").addEventListener("input", renderProductsList);
+    $("btnNewProduct").onclick = () => openProductFormModal(null);
+    $("btnScanToProducts").onclick = () => openBarcodeModal("products");
+
+    // Quick-add product modal
+    $("quickProdCloseBtn").onclick = closeQuickProductModal;
+    $("quickProdBackdrop").onclick = closeQuickProductModal;
+    $("quickProdQtyInput").addEventListener("input", updateQuickProdLiveMacros);
+    $("btnQuickProdConfirm").onclick = confirmQuickProductAdd;
+
+    // Product form modal
+    $("prodFormCloseBtn").onclick = closeProductFormModal;
+    $("prodFormBackdrop").onclick = closeProductFormModal;
+    $("pfUnitG").onclick = () => setPfUnitType("g");
+    $("pfUnitPiece").onclick = () => setPfUnitType("piece");
+    $("pfUnitLabel").addEventListener("input", () => {
+      if (state.pfUnitType === "piece") setPfUnitType("piece");
+    });
+    $("btnSaveProduct").onclick = handleSaveProductForm;
+
+    // Barcode modal controls
+    $("barcodeCloseBtn").onclick = closeBarcodeModal;
+    $("barcodeBackdrop").onclick = closeBarcodeModal;
+    $("btnManualEanLookup").onclick = () => handleBarcodeLookup($("manualEanInput").value);
+    $("manualEanInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") handleBarcodeLookup($("manualEanInput").value);
+    });
+    $("btnBarcodeTorch").onclick = async () => {
+      const on = await CaloBarcode.toggleTorch();
+      $("btnBarcodeTorch").classList.toggle("active", Boolean(on));
+    };
+    $("barcodeQtyInput").addEventListener("input", updateBarcodeLiveMacros);
+    $("btnBarcodeRescan").onclick = startScannerInsideModal;
+    $("btnNotFoundRescan").onclick = startScannerInsideModal;
+    $("btnBarcodeConfirmAdd").onclick = confirmBarcodeAction;
+    $("btnNotFoundAddFav").onclick = async () => {
+      const ean = state.barcodeLastCode;
+      await closeBarcodeModal();
+      openProductFormModal(null, { barcode: ean, unit_type: "g", default_amount: 100 });
+    };
+    $("btnNotFoundScanLabel").onclick = async () => {
+      await closeBarcodeModal();
+      await openCaptureModal(null, "label");
+    };
+
+    // Meal modal controls
     $("modeBtnMeal").onclick = () => setCaptureMode("meal");
     $("modeBtnLabel").onclick = () => setCaptureMode("label");
-
     $("modalCameraBtn").onclick = () => $("cameraInput").click();
     $("modalGalleryBtn").onclick = () => $("galleryInput").click();
+    $("btnVoiceNote").onclick = () => toggleVoiceDictation("note");
+    $("btnVoiceRefine").onclick = () => toggleVoiceDictation("refine");
 
     const handleFilePick = async (e) => {
       const file = e.target.files?.[0];
@@ -1092,7 +1801,6 @@
     $("cameraInput").addEventListener("change", handleFilePick);
     $("galleryInput").addEventListener("change", handleFilePick);
 
-    // Desktop Ctrl+V image paste
     window.addEventListener("paste", async (e) => {
       const items = e.clipboardData?.items || [];
       for (const item of items) {
@@ -1117,8 +1825,11 @@
 
     $("btnRunAi").onclick = () => runAiAnalysis(false);
     $("btnRefineAi").onclick = () => runAiAnalysis(true);
+    $("btnSaveMealAsFavorite").onclick = handleSaveCurrentMealAsFavorite;
 
     $("btnManualSkip").onclick = () => {
+      CaloVoice.stop();
+      resetVoiceUi();
       showModalError("");
       showRetryInfo("");
       const noteName = $("aiNoteInput").value.trim();
@@ -1151,7 +1862,7 @@
       $("ingredientsEditor").appendChild(createIngredientRow());
     };
 
-    document.querySelectorAll(".portion-chips .chip").forEach((chip) => {
+    document.querySelectorAll("#portionBar .portion-chips .chip").forEach((chip) => {
       chip.onclick = () => applyPortionMultiplier(Number(chip.dataset.mult));
     });
 
@@ -1165,6 +1876,7 @@
         gemini_model: customModel || $("setModelSelect").value,
         auto_retry_enabled: $("setAutoRetry").checked,
         fallback_model: $("setFallbackModelSelect").value,
+        voice_auto_send: $("setVoiceAutoSend").checked,
         daily_kcal: $("setKcal").value,
         daily_protein_g: $("setProtein").value,
         daily_fat_g: $("setFat").value,
@@ -1258,10 +1970,15 @@
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
-        const count = await CaloDB.importBackupJson(parsed);
+        const res = await CaloDB.importBackupJson(parsed);
         await loadSettings();
+        await loadProducts();
         await loadDay(state.currentDate);
-        showToast(`Zaimportowano ${count} posiłków z kopii zapasowej.`);
+        if (window.CaloPro && typeof window.CaloPro.onBackupImported === "function") {
+          await window.CaloPro.onBackupImported();
+        }
+        const wPart = res.weights ? `, ${res.weights} pomiarów wagi` : "";
+        showToast(`Zaimportowano ${res.meals} posiłków, ${res.products} produktów${wPart}.`);
       } catch (err) {
         showToast("Błąd importu: " + (err.message || "nieprawidłowy plik JSON"));
       }
@@ -1282,10 +1999,36 @@
     bindSwipeGestures();
   }
 
+  // ---------- BRIDGE FOR PRO MODULE ----------
+  window.CaloApp = {
+    getCurrentDate: () => state.currentDate,
+    getSettings: () => state.settings,
+    getDayData: () => state.dayData,
+    guessDefaultSlot,
+    showToast,
+    refreshDay: () => loadDay(state.currentDate),
+    refreshAiUsage: () => refreshAiUsageUi(),
+    openAnalysisInReview: (analysisObj) => {
+      resetModalState();
+      state.baseAnalysis = JSON.parse(JSON.stringify(analysisObj));
+      $("modalTitle").textContent = "Dostosuj proponowany posiłek";
+      $("refineInput").value = "";
+      $("refineBox").classList.toggle("hidden", !state.settings.gemini_api_key);
+      $("portionBar").classList.remove("hidden");
+      $("btnBackToInput").classList.add("hidden");
+      populateReviewFromAnalysis(state.baseAnalysis, guessDefaultSlot());
+      showModalStep("stepReview");
+      $("mealModal").classList.remove("hidden");
+    },
+  };
+
   // ---------- INIT ----------
   async function init() {
-    populateSlotsSelect();
+    populateAllSlotSelects();
     bindEvents();
+    if (window.CaloPro && typeof window.CaloPro.init === "function") {
+      window.CaloPro.init();
+    }
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("./sw.js").catch(() => {});
@@ -1294,12 +2037,11 @@
     await loadSettings();
     checkPinGate();
 
-    // Ciche czyszczenie starych miniatur w tle wg ustawienia
     if (state.settings.photo_retention_days > 0) {
       CaloDB.pruneOldPhotos(state.settings.photo_retention_days).catch(() => {});
     }
 
-    await loadDay(state.currentDate);
+    await Promise.all([loadDay(state.currentDate), loadProducts()]);
   }
 
   init().catch((err) => {

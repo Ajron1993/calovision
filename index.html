@@ -39,7 +39,7 @@
         <img src="./icons/icon.svg" alt="CaloVision" class="brand-logo" />
         <div>
           <span class="brand-name">CaloVision</span>
-          <span class="brand-sub">PWA v2 • Gemini AI</span>
+          <span class="brand-sub">PWA v4 • AI + EAN + Pro</span>
         </div>
       </div>
       <div class="top-actions">
@@ -108,33 +108,66 @@
           </div>
         </div>
 
+        <!-- Pro Strip: Morning Weight + Asystent "Domknij makro" -->
+        <div class="pro-strip">
+          <button id="btnTodayWeight" class="pro-pill weight-pill" type="button">
+            <span class="pro-ico">⚖️</span>
+            <div class="pro-pill-text">
+              <strong id="todayWeightValue">Wpisz wagę</strong>
+              <small id="todayWeightSub">Śledź trend 7-dniowy</small>
+            </div>
+          </button>
+          <button id="btnOpenMacroCloser" class="pro-pill macro-pill" type="button">
+            <span class="pro-ico">🎯</span>
+            <div class="pro-pill-text">
+              <strong>Domknij makro</strong>
+              <small>3 szybkie propozycje AI</small>
+            </div>
+          </button>
+        </div>
+
+        <!-- 6 Quick Action Tiles (3x2 desktop / 2x3 mobile) -->
         <div class="quick-actions">
           <button id="btnCamera" class="action-tile primary-tile" type="button">
             <span class="tile-icon">📷</span>
             <div>
               <strong>Zrób zdjęcie</strong>
-              <small>Danie na talerzu</small>
+              <small>Danie AI</small>
+            </div>
+          </button>
+          <button id="btnBarcode" class="action-tile barcode-tile" type="button">
+            <span class="tile-icon">║█║</span>
+            <div>
+              <strong>Skanuj EAN</strong>
+              <small>Bez limitu AI</small>
             </div>
           </button>
           <button id="btnScanLabel" class="action-tile label-tile" type="button">
             <span class="tile-icon">🏷️</span>
             <div>
-              <strong>Skanuj etykietę</strong>
-              <small>Catering / tabela</small>
+              <strong>Etykieta</strong>
+              <small>Catering / OCR</small>
+            </div>
+          </button>
+          <button id="btnVoiceLog" class="action-tile voice-tile" type="button">
+            <span class="tile-icon">🎤</span>
+            <div>
+              <strong>Dyktuj AI</strong>
+              <small>Mowa na tekst</small>
+            </div>
+          </button>
+          <button id="btnQuickFavorites" class="action-tile" type="button">
+            <span class="tile-icon">⭐</span>
+            <div>
+              <strong>Ulubione</strong>
+              <small>Stałe produkty</small>
             </div>
           </button>
           <button id="btnGallery" class="action-tile" type="button">
             <span class="tile-icon">🖼️</span>
             <div>
-              <strong>Wybierz plik</strong>
+              <strong>Plik / Tekst</strong>
               <small>Galeria / Ctrl+V</small>
-            </div>
-          </button>
-          <button id="btnTextLog" class="action-tile" type="button">
-            <span class="tile-icon">✨</span>
-            <div>
-              <strong>Opisz dla AI</strong>
-              <small>Bez zdjęcia</small>
             </div>
           </button>
         </div>
@@ -152,8 +185,49 @@
         <div id="mealsList" class="meals-list"></div>
       </section>
 
+      <!-- TAB: FAVORITE / STAPLE PRODUCTS -->
+      <section id="tab-products" class="tab-view">
+        <div class="card products-toolbar">
+          <div class="card-head" style="margin-bottom:8px;">
+            <h2>Stałe produkty / Ulubione <span id="productsCountBadge" class="badge">0</span></h2>
+          </div>
+          <div class="products-search-row">
+            <input type="search" id="productsSearchInput" placeholder="Szukaj po nazwie, marce lub kodzie EAN..." autocomplete="off" />
+          </div>
+          <div class="row-actions">
+            <button id="btnNewProduct" class="btn-primary btn-sm" type="button">+ Dodaj produkt</button>
+            <button id="btnScanToProducts" class="btn-secondary btn-sm" type="button">║█║ Skanuj kod EAN</button>
+          </div>
+        </div>
+
+        <div id="productsList" class="meals-list"></div>
+      </section>
+
       <!-- TAB: HISTORY -->
       <section id="tab-history" class="tab-view">
+        <div class="card weight-card">
+          <div class="card-head">
+            <div>
+              <h2>Masa ciała (śr. 7d) vs Kalorie</h2>
+              <small class="muted">7-dniowa średnia krocząca wygładza dzienne wahania wody</small>
+            </div>
+            <div class="range-pills">
+              <button type="button" class="weight-range-btn active" data-days="14">14d</button>
+              <button type="button" class="weight-range-btn" data-days="30">30d</button>
+            </div>
+          </div>
+
+          <div class="weight-inline-form">
+            <input type="date" id="histWeightDate" class="weight-date-input" />
+            <input type="number" id="histWeightInput" step="0.1" min="20" max="350" inputmode="decimal" placeholder="Waga (kg), np. 88.6" />
+            <button id="btnHistWeightSave" class="btn-primary btn-sm" type="button">Zapisz</button>
+          </div>
+
+          <div id="weightCalorieChart" class="chart-box"></div>
+          <div id="weightKpiGrid" class="avg-grid"></div>
+          <div id="recentWeightsList" class="weight-log-list"></div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <h2>Ostatnie 14 dni (kcal)</h2>
@@ -202,6 +276,11 @@
             <label class="field" id="fallbackModelField">
               <span>Model zapasowy dla auto-retry</span>
               <select id="setFallbackModelSelect"></select>
+            </label>
+
+            <label class="checkbox-field">
+              <input type="checkbox" id="setVoiceAutoSend" />
+              <span><strong>Dyktowanie głosowe:</strong> po zakończeniu mówienia automatycznie wyślij opis do AI</span>
             </label>
           </div>
 
@@ -261,7 +340,7 @@
         <div class="card settings-card">
           <h2>Prywatność, pamięć i kopia zapasowa</h2>
           <p class="muted">
-            Dane są zapisane wyłącznie w przeglądarce tego urządzenia. Możesz ustawić lokalny PIN oraz pobierać kopie zapasowe JSON.
+            Dane (posiłki, stałe produkty i pomiary wagi) są zapisane wyłącznie na tym urządzeniu. Kopia JSON zapisuje wszystko.
           </p>
 
           <div class="row-actions">
@@ -282,11 +361,15 @@
       </section>
     </main>
 
-    <!-- BOTTOM NAVIGATION -->
+    <!-- SYMMETRIC BOTTOM NAVIGATION (2 tabs | + | 2 tabs) -->
     <nav class="bottom-nav">
       <button class="nav-btn active" data-tab="today" type="button">
         <span class="nav-ico">🏠</span>
         <span>Dziś</span>
+      </button>
+      <button class="nav-btn" data-tab="products" type="button">
+        <span class="nav-ico">⭐</span>
+        <span>Produkty</span>
       </button>
       <button id="fabCapture" class="nav-fab" type="button" aria-label="Dodaj posiłek">
         <span>+</span>
@@ -302,7 +385,7 @@
     </nav>
   </div>
 
-  <!-- MODAL: CAPTURE / AI ANALYSIS / EDIT MEAL -->
+  <!-- MODAL 1: CAPTURE / AI ANALYSIS / VOICE / EDIT MEAL -->
   <div id="mealModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" id="modalBackdrop"></div>
     <div class="modal-sheet">
@@ -317,7 +400,7 @@
         <!-- Step 1: Input -->
         <div id="stepInput" class="modal-step">
           <div class="mode-switch" role="tablist">
-            <button type="button" id="modeBtnMeal" class="mode-btn active" data-mode="meal">🍽️ Posiłek (talerz)</button>
+            <button type="button" id="modeBtnMeal" class="mode-btn active" data-mode="meal">🍽️ Posiłek / Opis</button>
             <button type="button" id="modeBtnLabel" class="mode-btn" data-mode="label">🏷️ Etykieta / Catering</button>
           </div>
 
@@ -331,10 +414,17 @@
             <button id="modalGalleryBtn" class="btn-secondary" type="button">🖼️ Plik / Galeria</button>
           </div>
 
-          <label class="field">
-            <span id="aiNoteLabel">Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu, wymagane bez zdjęcia)</span>
-            <textarea id="aiNoteInput" rows="3" placeholder="Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo: na patelni było 10 g oliwy"></textarea>
-          </label>
+          <div class="field">
+            <div class="field-header-row">
+              <span id="aiNoteLabel">Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu)</span>
+              <button id="btnVoiceNote" class="btn-mic" type="button" title="Dyktuj opis po polsku">🎤 Dyktuj</button>
+            </div>
+            <div id="voiceLiveStatus" class="voice-status hidden">
+              <span class="voice-dot"></span>
+              <span id="voiceLiveText">Słucham po polsku... mów teraz</span>
+            </div>
+            <textarea id="aiNoteInput" rows="3" placeholder="Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo podyktuj głosowo..."></textarea>
+          </div>
 
           <button id="btnRunAi" class="btn-primary btn-full" type="button">
             ✨ Analizuj z Gemini AI
@@ -408,8 +498,13 @@
           </div>
 
           <div id="refineBox" class="refine-box">
+            <button id="btnVoiceRefine" class="icon-btn mic-icon-btn" type="button" title="Podyktuj korektę głosowo">🎤</button>
             <input type="text" id="refineInput" placeholder="Popraw wynik AI, np. 'to był skyr, bez oliwy'..." />
-            <button id="btnRefineAi" class="btn-secondary btn-sm" type="button">Przelicz AI</button>
+            <button id="btnRefineAi" class="btn-secondary btn-sm" type="button">Przelicz</button>
+          </div>
+
+          <div class="review-extra-row">
+            <button id="btnSaveMealAsFavorite" class="btn-secondary btn-xs" type="button">⭐ Zapisz też jako stały produkt</button>
           </div>
 
           <div class="modal-footer-actions">
@@ -421,11 +516,300 @@
     </div>
   </div>
 
+  <!-- MODAL 2: BARCODE SCANNER (EAN + OPEN FOOD FACTS) -->
+  <div id="barcodeModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="barcodeBackdrop"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>Skaner kodów EAN</h3>
+        <button id="barcodeCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="barcodeErrorBox" class="error-banner hidden"></div>
+
+        <!-- Viewfinder step -->
+        <div id="barcodeStepScan" class="modal-step">
+          <div class="scanner-stage">
+            <video id="barcodeVideo" class="scanner-video" playsinline muted></video>
+            <div id="barcodeFallbackReader" class="scanner-fallback hidden"></div>
+            <div class="scanner-guide"></div>
+            <button id="btnBarcodeTorch" class="torch-btn hidden" type="button" title="Latarka">🔦 Latarka</button>
+          </div>
+          <p id="barcodeStatusText" class="muted" style="text-align:center;">Uruchamianie aparatu...</p>
+
+          <div class="manual-ean-box">
+            <input type="text" id="manualEanInput" inputmode="numeric" placeholder="Lub wpisz kod EAN ręcznie (np. 590...)" autocomplete="off" />
+            <button id="btnManualEanLookup" class="btn-primary btn-sm" type="button">Szukaj</button>
+          </div>
+        </div>
+
+        <!-- Lookup loading -->
+        <div id="barcodeStepLoading" class="modal-step hidden">
+          <div class="loader-box">
+            <div class="spinner"></div>
+            <p id="barcodeLoadingText">Wyszukiwanie produktu w Open Food Facts...</p>
+            <small class="muted">Darmowa baza kodów EAN (0 zużycia limitu Gemini)</small>
+          </div>
+        </div>
+
+        <!-- Not found step -->
+        <div id="barcodeStepNotFound" class="modal-step hidden">
+          <div class="not-found-box">
+            <p><strong id="barcodeNotFoundCode">Kod EAN</strong> nie figuruje w bazie Open Food Facts.</p>
+            <p class="muted">Możesz zeskanować etykietę z AI albo dodać produkt raz do swoich Ulubionych (kolejne skany rozpoznają go lokalnie).</p>
+            <div class="not-found-actions">
+              <button id="btnNotFoundAddFav" class="btn-primary btn-full" type="button">⭐ Dodaj produkt do Ulubionych z tym EAN</button>
+              <button id="btnNotFoundScanLabel" class="btn-secondary btn-full" type="button">🏷️ Zeskanuj etykietę przez AI</button>
+              <button id="btnNotFoundRescan" class="btn-ghost btn-full" type="button">Skanuj ponownie</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Found result & portion picker -->
+        <div id="barcodeStepFound" class="modal-step hidden">
+          <div class="found-head">
+            <img id="barcodeFoundImg" class="review-thumb hidden" alt="Produkt" />
+            <div class="found-meta">
+              <span id="barcodeSourceBadge" class="conf-badge">Open Food Facts</span>
+              <h4 id="barcodeFoundName">Nazwa produktu</h4>
+              <small id="barcodeFoundSub" class="muted"></small>
+              <small id="barcodeFoundPer100" class="muted"></small>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span id="barcodeQtyLabel">Zjedzona ilość (g)</span>
+              <input type="number" id="barcodeQtyInput" step="1" min="0" inputmode="decimal" />
+            </label>
+            <label class="field">
+              <span>Pora dnia</span>
+              <select id="barcodeSlotSelect"></select>
+            </label>
+          </div>
+
+          <div id="barcodeQtyChips" class="portion-chips"></div>
+
+          <div class="live-macro-strip">
+            <div><strong id="bcCalcKcal">0</strong><small>kcal</small></div>
+            <div><strong id="bcCalcP" style="color:var(--protein)">0 g</strong><small>Białko</small></div>
+            <div><strong id="bcCalcF" style="color:var(--fat)">0 g</strong><small>Tłuszcz</small></div>
+            <div><strong id="bcCalcC" style="color:var(--carbs)">0 g</strong><small>Węgle</small></div>
+          </div>
+
+          <label class="checkbox-field" id="barcodeSaveFavWrap">
+            <input type="checkbox" id="barcodeSaveFavCheck" checked />
+            <span>Zapisz w „Stałych produktach / Ulubionych” (kolejny skan będzie natychmiastowy offline)</span>
+          </label>
+
+          <div class="modal-footer-actions">
+            <button id="btnBarcodeRescan" class="btn-ghost" type="button">Skanuj inny</button>
+            <button id="btnBarcodeConfirmAdd" class="btn-primary" type="button">Dodaj do dziennika</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: QUICK ADD FROM FAVORITE PRODUCT (2-CLICK FLOW) -->
+  <div id="quickProductModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="quickProdBackdrop"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="quickProdTitle">Dodaj produkt</h3>
+        <button id="quickProdCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="quickProdBaseInfo" class="muted"></p>
+
+        <div class="grid-2">
+          <label class="field">
+            <span id="quickProdQtyLabel">Ilość (g)</span>
+            <input type="number" id="quickProdQtyInput" step="1" min="0" inputmode="decimal" />
+          </label>
+          <label class="field">
+            <span>Pora dnia</span>
+            <select id="quickProdSlotSelect"></select>
+          </label>
+        </div>
+
+        <div id="quickProdChips" class="portion-chips"></div>
+
+        <div class="live-macro-strip">
+          <div><strong id="qpCalcKcal">0</strong><small>kcal</small></div>
+          <div><strong id="qpCalcP" style="color:var(--protein)">0 g</strong><small>Białko</small></div>
+          <div><strong id="qpCalcF" style="color:var(--fat)">0 g</strong><small>Tłuszcz</small></div>
+          <div><strong id="qpCalcC" style="color:var(--carbs)">0 g</strong><small>Węgle</small></div>
+        </div>
+
+        <button id="btnQuickProdConfirm" class="btn-primary btn-full" type="button">Dodaj do dnia</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: CREATE / EDIT STAPLE PRODUCT -->
+  <div id="productFormModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="prodFormBackdrop"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="prodFormTitle">Nowy stały produkt</h3>
+        <button id="prodFormCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="prodFormError" class="error-banner hidden"></div>
+
+        <label class="field">
+          <span>Nazwa produktu *</span>
+          <input type="text" id="pfName" placeholder="Np. Twaróg chudy (Lidl), Chleb tostowy pełnoziarnisty" />
+        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Marka / sklep (opcjonalnie)</span>
+            <input type="text" id="pfBrand" placeholder="Np. Pilos / Lidl" />
+          </label>
+          <label class="field">
+            <span>Kod EAN (opcjonalnie)</span>
+            <input type="text" id="pfBarcode" inputmode="numeric" placeholder="590..." />
+          </label>
+        </div>
+
+        <div class="mode-switch" role="tablist">
+          <button type="button" id="pfUnitG" class="mode-btn active">⚖️ Makro na 100 g</button>
+          <button type="button" id="pfUnitPiece" class="mode-btn">🍞 Makro na 1 szt. / porcję</button>
+        </div>
+
+        <div id="pfPieceFields" class="grid-2 hidden">
+          <label class="field">
+            <span>Nazwa jednostki</span>
+            <input type="text" id="pfUnitLabel" placeholder="kromka / szt. / miarka / opak." value="szt." />
+          </label>
+          <label class="field">
+            <span>Waga 1 szt./porcji (g)</span>
+            <input type="number" id="pfUnitWeight" step="1" min="0" inputmode="decimal" placeholder="np. 25" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span id="pfDefaultAmtLabel">Domyślna porcja przy dodawaniu (g)</span>
+          <input type="number" id="pfDefaultAmt" step="1" min="0.5" inputmode="decimal" value="100" />
+        </label>
+
+        <p id="pfMacroHeading" class="muted" style="font-weight:600;">Wartości odżywcze na 100 g:</p>
+        <div class="macro-edit-grid">
+          <label class="mini-field">
+            <span>Kcal</span>
+            <input type="number" id="pfKcal" step="1" min="0" inputmode="decimal" />
+          </label>
+          <label class="mini-field">
+            <span>Białko (g)</span>
+            <input type="number" id="pfProtein" step="0.1" min="0" inputmode="decimal" />
+          </label>
+          <label class="mini-field">
+            <span>Tłuszcz (g)</span>
+            <input type="number" id="pfFat" step="0.1" min="0" inputmode="decimal" />
+          </label>
+          <label class="mini-field">
+            <span>Węgle (g)</span>
+            <input type="number" id="pfCarbs" step="0.1" min="0" inputmode="decimal" />
+          </label>
+        </div>
+
+        <button id="btnSaveProduct" class="btn-primary btn-full" type="button">Zapisz produkt w Ulubionych</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: ASYSTENT "DOMKNIJ MAKRO" -->
+  <div id="macroCloserModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="macroCloserBackdrop"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>🎯 Asystent „Domknij makro”</h3>
+        <button id="macroCloserCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="macroCloserError" class="error-banner hidden"></div>
+        <div id="macroCloserInfo" class="info-banner hidden"></div>
+
+        <div class="live-macro-strip">
+          <div><strong id="mcRemKcal">0 kcal</strong><small>Zostało kcal</small></div>
+          <div><strong id="mcRemP" style="color:var(--protein)">0 g</strong><small>Brakuje B</small></div>
+          <div><strong id="mcRemF" style="color:var(--fat)">0 g</strong><small>Zostało T</small></div>
+          <div><strong id="mcRemC" style="color:var(--carbs)">0 g</strong><small>Zostało W</small></div>
+        </div>
+
+        <div id="macroFilterChips" class="portion-chips">
+          <button type="button" class="chip" data-tag="przygotowanie do 5 minut bez gotowania">⚡ Do 5 min</button>
+          <button type="button" class="chip" data-tag="na słodko">🍓 Na słodko</button>
+          <button type="button" class="chip" data-tag="na wytrawnie">🥪 Wytrawne</button>
+          <button type="button" class="chip" data-tag="maksymalnie dużo białka i mało tłuszczu">💪 Max białka</button>
+        </div>
+
+        <div class="refine-box">
+          <input type="text" id="macroPrefsInput" placeholder="Opcjonalnie: np. 'mam twaróg, skyr i chleb tostowy'..." />
+        </div>
+
+        <button id="btnRunMacroCloser" class="btn-primary btn-full" type="button">
+          ✨ Zaproponuj 3 szybkie posiłki
+        </button>
+
+        <div id="macroCloserLoading" class="loader-box hidden">
+          <div class="spinner"></div>
+          <p id="macroLoadingText">Gemini dobiera 3 posiłki pod Twoje makro...</p>
+          <small class="muted">Uwzględniam Twoje ulubione produkty i preferencje</small>
+        </div>
+
+        <div id="macroCloserSummary" class="info-banner hidden"></div>
+        <div id="macroCloserResults" class="suggestions-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 6: QUICK WEIGHT LOG -->
+  <div id="weightModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="weightModalBackdrop"></div>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>⚖️ Pomiar masy ciała</h3>
+        <button id="weightModalCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="weightModalError" class="error-banner hidden"></div>
+        <p class="muted">Najbardziej miarodajny jest pomiar rano na czczo. Wykres trendu 7-dniowego znajdziesz w zakładce <strong>Historia</strong>.</p>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Data pomiaru</span>
+            <input type="date" id="weightModalDate" class="date-input-field" />
+          </label>
+          <label class="field">
+            <span>Masa ciała (kg)</span>
+            <input type="number" id="weightModalInput" step="0.1" min="20" max="350" inputmode="decimal" placeholder="np. 88.5" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Krótka notatka (opcjonalnie)</span>
+          <input type="text" id="weightModalNote" placeholder="np. po treningu, rano na czczo" />
+        </label>
+
+        <div class="modal-footer-actions">
+          <button id="btnWeightModalDelete" class="btn-danger-ghost hidden" type="button">Usuń wpis</button>
+          <button id="btnWeightModalSave" class="btn-primary" type="button">Zapisz wagę</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="./js/db.js"></script>
   <script src="./js/image.js"></script>
   <script src="./js/gemini.js"></script>
+  <script src="./js/barcode.js"></script>
+  <script src="./js/voice.js"></script>
+  <script src="./js/pro.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>

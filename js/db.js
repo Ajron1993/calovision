@@ -2,9 +2,11 @@
   "use strict";
 
   const DB_NAME = "calovision_pwa_db";
-  const DB_VERSION = 1;
+  const DB_VERSION = 3;
   const STORE_MEALS = "meals";
   const STORE_SETTINGS = "settings";
+  const STORE_PRODUCTS = "products";
+  const STORE_WEIGHTS = "weights";
 
   const DEFAULT_SETTINGS = {
     gemini_api_key: "",
@@ -19,6 +21,7 @@
       "Preferuję produkty pełnoziarniste, chudy nabiał (twaróg chudy, skyr, serek wiejski lekki) oraz posiłki o wysokiej zawartości białka. Zwracaj uwagę na ukryte tłuszcze (olej, masło, sosy).",
     save_photos: true,
     photo_retention_days: 30,
+    voice_auto_send: false,
     pin_hash: "",
     ai_usage_date: "",
     ai_usage_count: 0,
@@ -32,7 +35,7 @@
     "photo_retention_days",
     "ai_usage_count",
   ]);
-  const BOOL_KEYS = new Set(["save_photos", "auto_retry_enabled"]);
+  const BOOL_KEYS = new Set(["save_photos", "auto_retry_enabled", "voice_auto_send"]);
 
   let dbPromise = null;
 
@@ -51,6 +54,17 @@
         }
         if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
           db.createObjectStore(STORE_SETTINGS, { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains(STORE_PRODUCTS)) {
+          const prodStore = db.createObjectStore(STORE_PRODUCTS, {
+            keyPath: "id",
+            autoIncrement: true,
+          });
+          prodStore.createIndex("by_barcode", "barcode", { unique: false });
+          prodStore.createIndex("by_name", "name_lower", { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_WEIGHTS)) {
+          db.createObjectStore(STORE_WEIGHTS, { keyPath: "date" });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -102,9 +116,6 @@
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
-  /**
-   * Zwraca bieżącą datę w strefie America/Los_Angeles (reset limitów Gemini API o północy PT ≈ 9:00 PL).
-   */
   function getApiQuotaDateIso() {
     try {
       return new Intl.DateTimeFormat("en-CA", {
@@ -118,6 +129,7 @@
     }
   }
 
+  // ---------- SETTINGS ----------
   async function getSettings() {
     const rows = await runTx(STORE_SETTINGS, "readonly", (store) => store.getAll());
     const merged = { ...DEFAULT_SETTINGS };
@@ -177,6 +189,7 @@
     return { date: cur.date, count: nextCount };
   }
 
+  // ---------- MEALS ----------
   function sanitizeMeal(data, existing = null) {
     const ingredients = Array.isArray(data.ingredients)
       ? data.ingredients.map((ing) => ({
@@ -261,7 +274,6 @@
   async function copyDayMeals(fromDate, toDate) {
     const sourceMeals = await getMealsForDate(fromDate);
     if (!sourceMeals.length) return 0;
-    // Preserve chronological order
     const ordered = [...sourceMeals].reverse();
     for (const m of ordered) {
       const copy = { ...m };
@@ -361,15 +373,293 @@
     return { timeline, recent_meals: recentMeals };
   }
 
+  // ---------- FAVORITE / STAPLE PRODUCTS ----------
+  function sanitizeProduct(data, existing = null) {
+    const name = String(data.name ?? existing?.name ?? "").trim() || "Produkt";
+    const unitType = (data.unit_type || existing?.unit_type) === "piece" ? "piece" : "g";
+    const unitLabel =
+      unitType === "g"
+        ? "g"
+        : String(data.unit_label ?? existing?.unit_label ?? "szt.").trim() || "szt.";
+
+    const defaultAmountRaw = Number(data.default_amount ?? existing?.default_amount);
+    const defaultAmount =
+      Number.isFinite(defaultAmountRaw) && defaultAmountRaw > 0
+        ? round1(defaultAmountRaw)
+        : unitType === "g"
+        ? 100
+        : 1;
+
+    const unitWeightRaw = Number(data.unit_weight_g ?? existing?.unit_weight_g);
+    const unitWeightG =
+      unitType === "g"
+        ? 100
+        : Number.isFinite(unitWeightRaw) && unitWeightRaw > 0
+        ? round1(unitWeightRaw)
+        : 0;
+
+    const protein_g = round1(data.protein_g ?? existing?.protein_g ?? 0);
+    const fat_g = round1(data.fat_g ?? existing?.fat_g ?? 0);
+    const carbs_g = round1(data.carbs_g ?? existing?.carbs_g ?? 0);
+    const rawKcal = round1(data.kcal ?? existing?.kcal ?? 0);
+    const kcal = rawKcal > 0 ? rawKcal : round1(protein_g * 4 + fat_g * 9 + carbs_g * 4);
+
+    const barcode = String(data.barcode ?? existing?.barcode ?? "").replace(/\s+/g, "").trim();
+
+    const prod = {
+      name,
+      name_lower: name.toLowerCase(),
+      brand: String(data.brand ?? existing?.brand ?? "").trim(),
+      barcode,
+      unit_type: unitType, // "g" (makro na 100 g) | "piece" (makro na 1 szt./porcję)
+      unit_label: unitLabel,
+      unit_weight_g: unitWeightG,
+      default_amount: defaultAmount,
+      kcal,
+      protein_g,
+      fat_g,
+      carbs_g,
+      use_count: Math.max(0, Number(data.use_count ?? existing?.use_count ?? 0) || 0),
+      last_used_at: data.last_used_at ?? existing?.last_used_at ?? "",
+      created_at: existing?.created_at || new Date().toISOString(),
+    };
+
+    if (existing && existing.id !== undefined) {
+      prod.id = existing.id;
+    }
+    return prod;
+  }
+
+  /**
+   * Oblicza makroskładniki produktu dla podanej ilości (gramów albo sztuk/porcji).
+   */
+  function computeProductMacros(product, amount) {
+    const qty = Math.max(0, Number(amount) || 0);
+    const factor = product.unit_type === "piece" ? qty : qty / 100;
+    const totalWeightG =
+      product.unit_type === "piece"
+        ? round1((Number(product.unit_weight_g) || 0) * qty)
+        : round1(qty);
+    return {
+      amount: round1(qty),
+      total_weight_g: totalWeightG,
+      kcal: round1((Number(product.kcal) || 0) * factor),
+      protein_g: round1((Number(product.protein_g) || 0) * factor),
+      fat_g: round1((Number(product.fat_g) || 0) * factor),
+      carbs_g: round1((Number(product.carbs_g) || 0) * factor),
+    };
+  }
+
+  async function getProducts() {
+    const all = (await runTx(STORE_PRODUCTS, "readonly", (store) => store.getAll())) || [];
+    return all.sort((a, b) => {
+      const diffUse = (b.use_count || 0) - (a.use_count || 0);
+      if (diffUse !== 0) return diffUse;
+      const diffLast = (b.last_used_at || "").localeCompare(a.last_used_at || "");
+      if (diffLast !== 0) return diffLast;
+      return (a.name || "").localeCompare(b.name || "", "pl");
+    });
+  }
+
+  async function getProduct(id) {
+    return runTx(STORE_PRODUCTS, "readonly", (store) => store.get(Number(id)));
+  }
+
+  async function getProductByBarcode(barcode) {
+    const clean = String(barcode || "").replace(/\s+/g, "").trim();
+    if (!clean) return null;
+    const matches = await runTx(STORE_PRODUCTS, "readonly", (store) => {
+      const idx = store.index("by_barcode");
+      return idx.getAll(clean);
+    });
+    return matches && matches.length ? matches[0] : null;
+  }
+
+  async function addProduct(data) {
+    const prod = sanitizeProduct(data);
+    const id = await runTx(STORE_PRODUCTS, "readwrite", (store) => store.add(prod));
+    return { ...prod, id };
+  }
+
+  async function updateProduct(id, data) {
+    const existing = await getProduct(id);
+    if (!existing) throw new Error("Nie znaleziono produktu do aktualizacji.");
+    const updated = sanitizeProduct(data, existing);
+    await runTx(STORE_PRODUCTS, "readwrite", (store) => store.put(updated));
+    return updated;
+  }
+
+  async function deleteProduct(id) {
+    await runTx(STORE_PRODUCTS, "readwrite", (store) => store.delete(Number(id)));
+  }
+
+  async function incrementProductUsage(id) {
+    const existing = await getProduct(id);
+    if (!existing) return null;
+    const updated = {
+      ...existing,
+      use_count: (Number(existing.use_count) || 0) + 1,
+      last_used_at: new Date().toISOString(),
+    };
+    await runTx(STORE_PRODUCTS, "readwrite", (store) => store.put(updated));
+    return updated;
+  }
+
+  
+  // ---------- BODY WEIGHT TRACKER ----------
+  function parseIsoLocalNoon(isoDate) {
+    return new Date(`${isoDate}T12:00:00`);
+  }
+
+  function formatIsoFromDate(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  async function setWeight(dateIso, weightKg, note = "") {
+    const cleanDate = String(dateIso || getLocalTodayIso()).trim();
+    const kg = round1(weightKg);
+    if (!Number.isFinite(kg) || kg < 20 || kg > 350) {
+      throw new Error("Wpisz poprawną masę ciała (od 20 do 350 kg).");
+    }
+    const entry = {
+      date: cleanDate,
+      weight_kg: kg,
+      note: String(note || "").trim(),
+      updated_at: new Date().toISOString(),
+    };
+    await runTx(STORE_WEIGHTS, "readwrite", (store) => store.put(entry));
+    return entry;
+  }
+
+  async function getWeight(dateIso) {
+    if (!dateIso) return null;
+    const row = await runTx(STORE_WEIGHTS, "readonly", (store) => store.get(String(dateIso)));
+    return row || null;
+  }
+
+  async function deleteWeight(dateIso) {
+    if (!dateIso) return;
+    await runTx(STORE_WEIGHTS, "readwrite", (store) => store.delete(String(dateIso)));
+  }
+
+  async function getAllWeights() {
+    const all = (await runTx(STORE_WEIGHTS, "readonly", (store) => store.getAll())) || [];
+    return all
+      .filter((w) => w && w.date && Number.isFinite(Number(w.weight_kg)))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  /**
+   * Zestawia codzienne pomiary wagi, 7-dniową średnią kroczącą (MA7) oraz kalorie z ostatnich `days` dni.
+   */
+  async function getWeightAnalytics(days = 14) {
+    const safeDays = Math.min(90, Math.max(7, Math.round(Number(days) || 14)));
+    const [allWeights, allMeals] = await Promise.all([getAllWeights(), getAllMeals()]);
+
+    const weightByDate = {};
+    allWeights.forEach((w) => {
+      weightByDate[w.date] = Number(w.weight_kg);
+    });
+
+    const kcalByDate = {};
+    allMeals.forEach((m) => {
+      if (!m.meal_date) return;
+      kcalByDate[m.meal_date] = round1((kcalByDate[m.meal_date] || 0) + (Number(m.kcal) || 0));
+    });
+
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+
+    const calcMa7At = (targetDateObj) => {
+      const vals = [];
+      for (let j = 6; j >= 0; j--) {
+        const wd = new Date(targetDateObj);
+        wd.setDate(targetDateObj.getDate() - j);
+        const wIso = formatIsoFromDate(wd);
+        if (weightByDate[wIso] !== undefined) {
+          vals.push(weightByDate[wIso]);
+        }
+      }
+      if (!vals.length) return null;
+      return round1(vals.reduce((s, v) => s + v, 0) / vals.length);
+    };
+
+    const calcAvg7KcalAt = (targetDateObj) => {
+      const vals = [];
+      for (let j = 6; j >= 0; j--) {
+        const kd = new Date(targetDateObj);
+        kd.setDate(targetDateObj.getDate() - j);
+        const kIso = formatIsoFromDate(kd);
+        if ((kcalByDate[kIso] || 0) > 0) {
+          vals.push(kcalByDate[kIso]);
+        }
+      }
+      if (!vals.length) return 0;
+      return Math.round(vals.reduce((s, v) => s + v, 0) / vals.length);
+    };
+
+    const timeline = [];
+    for (let i = safeDays - 1; i >= 0; i--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - i);
+      const iso = formatIsoFromDate(d);
+      timeline.push({
+        date: iso,
+        weight_kg: weightByDate[iso] !== undefined ? weightByDate[iso] : null,
+        ma7_kg: calcMa7At(d),
+        kcal: kcalByDate[iso] || 0,
+        avg7_kcal: calcAvg7KcalAt(d),
+      });
+    }
+
+    const latestEntry = allWeights.length ? allWeights[allWeights.length - 1] : null;
+    const currentMa7 = calcMa7At(today);
+    const weekAgo = new Date(today);
+    weekAgo.setDate(today.getDate() - 7);
+    const prevMa7 = calcMa7At(weekAgo);
+    const weeklyDeltaMa7 =
+      currentMa7 !== null && prevMa7 !== null ? Math.round((currentMa7 - prevMa7) * 10) / 10 : null;
+
+    const activeKcalDays = timeline.filter((t) => t.kcal > 0);
+    const avgKcalPeriod = activeKcalDays.length
+      ? Math.round(activeKcalDays.reduce((s, t) => s + t.kcal, 0) / activeKcalDays.length)
+      : 0;
+
+    return {
+      days: safeDays,
+      timeline,
+      recent_weights: [...allWeights].reverse().slice(0, 14),
+      summary: {
+        latest_weight: latestEntry ? latestEntry.weight_kg : null,
+        latest_date: latestEntry ? latestEntry.date : null,
+        current_ma7: currentMa7,
+        prev_ma7: prevMa7,
+        weekly_delta_ma7: weeklyDeltaMa7,
+        avg_kcal_period: avgKcalPeriod,
+        active_kcal_days: activeKcalDays.length,
+        logged_weight_days: timeline.filter((t) => t.weight_kg !== null).length,
+        total_weight_entries: allWeights.length,
+      },
+    };
+  }
+
+  // ---------- BACKUP ----------
   async function exportBackupJson() {
-    const [settings, meals] = await Promise.all([getSettings(), getAllMeals()]);
+    const [settings, meals, products, weights] = await Promise.all([
+      getSettings(),
+      getAllMeals(),
+      getProducts(),
+      getAllWeights(),
+    ]);
     const safeSettings = { ...settings, gemini_api_key: "", pin_hash: "" };
     return {
       app: "CaloVision PWA",
-      version: 3,
+      version: 5,
       exported_at: new Date().toISOString(),
       settings: safeSettings,
       meals,
+      products,
+      weights,
     };
   }
 
@@ -377,13 +667,45 @@
     if (!backupObj || !Array.isArray(backupObj.meals)) {
       throw new Error("Nieprawidłowy plik kopii zapasowej JSON.");
     }
-    let importedCount = 0;
+    let importedMeals = 0;
     for (const m of backupObj.meals) {
       const copy = { ...m };
       delete copy.id;
       await addMeal(copy);
-      importedCount += 1;
+      importedMeals += 1;
     }
+
+    let importedProducts = 0;
+    if (Array.isArray(backupObj.products)) {
+      const existingProds = await getProducts();
+      const existingKeys = new Set(
+        existingProds.map((p) => (p.barcode ? `ean:${p.barcode}` : `name:${p.name_lower}`))
+      );
+      for (const p of backupObj.products) {
+        const key = p.barcode
+          ? `ean:${String(p.barcode).trim()}`
+          : `name:${String(p.name || "").trim().toLowerCase()}`;
+        if (existingKeys.has(key)) continue;
+        const copy = { ...p };
+        delete copy.id;
+        await addProduct(copy);
+        existingKeys.add(key);
+        importedProducts += 1;
+      }
+    }
+
+    let importedWeights = 0;
+    if (Array.isArray(backupObj.weights)) {
+      for (const w of backupObj.weights) {
+        if (w && w.date && Number.isFinite(Number(w.weight_kg))) {
+          try {
+            await setWeight(w.date, Number(w.weight_kg), w.note || "");
+            importedWeights += 1;
+          } catch {}
+        }
+      }
+    }
+
     if (backupObj.settings && typeof backupObj.settings === "object") {
       const s = { ...backupObj.settings };
       delete s.gemini_api_key;
@@ -392,7 +714,7 @@
       delete s.ai_usage_count;
       await saveSettings(s);
     }
-    return importedCount;
+    return { meals: importedMeals, products: importedProducts, weights: importedWeights };
   }
 
   async function estimateStorageUsage() {
@@ -426,6 +748,19 @@
     pruneOldPhotos,
     getDailySummary,
     getHistoryStats,
+    computeProductMacros,
+    getProducts,
+    getProduct,
+    getProductByBarcode,
+    addProduct,
+    updateProduct,
+    deleteProduct,
+    incrementProductUsage,
+    setWeight,
+    getWeight,
+    deleteWeight,
+    getAllWeights,
+    getWeightAnalytics,
     exportBackupJson,
     importBackupJson,
     estimateStorageUsage,

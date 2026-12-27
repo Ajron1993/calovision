@@ -1,4 +1,4 @@
-const CACHE_NAME = "calovision-pwa-v3";
+const CACHE_NAME = "calovision-pwa-v5";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -7,6 +7,9 @@ const STATIC_ASSETS = [
   "./js/db.js",
   "./js/image.js",
   "./js/gemini.js",
+  "./js/barcode.js",
+  "./js/voice.js",
+  "./js/pro.js",
   "./js/app.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -31,7 +34,12 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = event.request.url;
-  if (event.request.method !== "GET" || url.includes("generativelanguage.googleapis.com")) {
+  if (
+    event.request.method !== "GET" ||
+    url.includes("generativelanguage.googleapis.com") ||
+    url.includes("openfoodfacts.org") ||
+    url.includes("unpkg.com")
+  ) {
     return;
   }
 

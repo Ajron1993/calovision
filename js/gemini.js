@@ -426,6 +426,242 @@ Zasady działania:
     }
   }
 
+
+  const MACRO_CLOSER_SYSTEM_PROMPT = `Jesteś praktycznym dietetykiem sportowym pomagającym użytkownikowi domknąć dzienne zapotrzebowanie na kalorie i makroskładniki.
+Zasady działania:
+1. Zawsze odpowiadaj wyłącznie po polsku w ścisłym formacie JSON.
+2. Zaproponuj dokładnie 3 szybkie, proste i realistyczne posiłki (lub przekąski), które jak najdokładniej trafiają w pozostały budżet kalorii oraz białka użytkownika (tolerancja ok. ±10% kcal i trafienie jak najbliżej brakującego białka, bez zbędnego przekraczania tłuszczu).
+3. Jeśli użytkownik ma zapisane "Ulubione produkty", chętnie wykorzystuj je w propozycjach (wraz z realistycznymi gramaturami).
+4. Każdy posiłek musi mieć:
+   - krótką, konkretną nazwę ("meal_name"),
+   - szacowany czas przygotowania w minutach ("prep_time_min"),
+   - jedno zwięzłe zdanie wyjaśniające dopasowanie i sposób przygotowania ("why_it_fits"),
+   - dokładną listę składników z gramaturą i makroskładnikami ("ingredients"), których suma jest spójna z polami głównymi ("total_weight_g", "kcal", "protein_g", "fat_g", "carbs_g").
+5. Jeśli użytkownik ma bardzo mało pozostałych kalorii (np. poniżej 150 kcal) lub lekką nadwyżkę, zaproponuj lekkie warianty wysokobiałkowe/niskokaloryczne (np. sam izolat białka na wodzie, chudy twaróg/skyr, lekką przekąskę) i zaznacz to w "summary".`;
+
+  const MACRO_SUGGESTIONS_SCHEMA = {
+    type: "OBJECT",
+    properties: {
+      summary: { type: "STRING", description: "Krótkie jednozdaniowe podsumowanie pozostałego budżetu makro" },
+      suggestions: {
+        type: "ARRAY",
+        items: {
+          type: "OBJECT",
+          properties: {
+            meal_name: { type: "STRING" },
+            prep_time_min: { type: "NUMBER" },
+            why_it_fits: { type: "STRING" },
+            total_weight_g: { type: "NUMBER" },
+            kcal: { type: "NUMBER" },
+            protein_g: { type: "NUMBER" },
+            fat_g: { type: "NUMBER" },
+            carbs_g: { type: "NUMBER" },
+            ingredients: {
+              type: "ARRAY",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  name: { type: "STRING" },
+                  weight_g: { type: "NUMBER" },
+                  kcal: { type: "NUMBER" },
+                  protein_g: { type: "NUMBER" },
+                  fat_g: { type: "NUMBER" },
+                  carbs_g: { type: "NUMBER" },
+                },
+                required: ["name", "weight_g", "kcal", "protein_g", "fat_g", "carbs_g"],
+              },
+            },
+          },
+          required: [
+            "meal_name",
+            "prep_time_min",
+            "why_it_fits",
+            "total_weight_g",
+            "kcal",
+            "protein_g",
+            "fat_g",
+            "carbs_g",
+            "ingredients",
+          ],
+        },
+      },
+    },
+    required: ["summary", "suggestions"],
+  };
+
+  function normalizeMacroSuggestions(raw) {
+    const list = Array.isArray(raw?.suggestions) ? raw.suggestions : [];
+    const normalized = list.slice(0, 3).map((item) => {
+      const base = normalizeAnalysis({
+        meal_name: item?.meal_name || "Propozycja posiłku",
+        total_weight_g: item?.total_weight_g,
+        kcal: item?.kcal,
+        protein_g: item?.protein_g,
+        fat_g: item?.fat_g,
+        carbs_g: item?.carbs_g,
+        confidence: "wysoka",
+        notes: item?.why_it_fits || "Propozycja AI (Domknij makro)",
+        ingredients: item?.ingredients || [],
+      });
+      return {
+        ...base,
+        prep_time_min: Math.max(1, Math.min(60, Math.round(Number(item?.prep_time_min) || 5))),
+        why_it_fits: String(item?.why_it_fits || "").trim(),
+      };
+    });
+
+    if (!normalized.length) {
+      throw new Error("Model nie zwrócił propozycji posiłków. Spróbuj ponownie.");
+    }
+
+    return {
+      summary: String(raw?.summary || "").trim(),
+      suggestions: normalized,
+    };
+  }
+
+  async function executeSingleModelMacroSuggestions({ apiKey, modelName, systemText, promptText }) {
+    const buildPayload = (useSchema) => {
+      const text = useSchema
+        ? promptText
+        : promptText +
+          '\n\nZwróć wyłącznie czysty obiekt JSON: {"summary": string, "suggestions": [{"meal_name": string, "prep_time_min": number, "why_it_fits": string, "total_weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number, "ingredients": [{"name": string, "weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number}]}]}.';
+
+      const genConfig = {
+        responseMimeType: "application/json",
+        temperature: 0.45,
+      };
+      if (useSchema) {
+        genConfig.responseSchema = MACRO_SUGGESTIONS_SCHEMA;
+      }
+      return {
+        system_instruction: { parts: [{ text: systemText }] },
+        contents: [{ role: "user", parts: [{ text }] }],
+        generationConfig: genConfig,
+      };
+    };
+
+    let response;
+    try {
+      response = await callGenerateContent(apiKey, modelName, buildPayload(true));
+    } catch (err) {
+      if (err.status === 400 && !/api key|API_KEY_INVALID/i.test(err.rawMessage || "")) {
+        response = await callGenerateContent(apiKey, modelName, buildPayload(false));
+      } else {
+        throw err;
+      }
+    }
+
+    const visibleText = extractVisibleText(response);
+    const parsed = parseJsonRobust(visibleText);
+    return normalizeMacroSuggestions(parsed);
+  }
+
+  async function suggestMacroMeals({
+    apiKey,
+    modelName,
+    autoRetryEnabled = true,
+    fallbackModel = "gemini-3.5-flash-lite",
+    remaining,
+    consumed,
+    targets,
+    customContext = "",
+    favoriteProducts = [],
+    userPrefs = "",
+    onStatus = null,
+    onRequestSent = null,
+  }) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) {
+      throw new Error("Brak klucza Gemini API. Wpisz go w zakładce Ustawienia i kliknij Zapisz.");
+    }
+
+    const primary = String(modelName || "gemini-3.8-flash").trim().replace(/^models\//, "");
+    const fallback = String(fallbackModel || "gemini-3.5-flash-lite").trim().replace(/^models\//, "");
+
+    let systemText = MACRO_CLOSER_SYSTEM_PROMPT;
+    if (String(customContext || "").trim()) {
+      systemText += `\n\nPreferencje dietetyczne użytkownika:\n${String(customContext).trim()}`;
+    }
+
+    const lines = [
+      `Dzisiejszy cel dzienny: ${Math.round(targets.kcal)} kcal | Białko: ${round1(targets.protein_g)} g | Tłuszcz: ${round1(targets.fat_g)} g | Węglowodany: ${round1(targets.carbs_g)} g.`,
+      `Zjedzono dotąd: ${Math.round(consumed.kcal)} kcal | Białko: ${round1(consumed.protein_g)} g | Tłuszcz: ${round1(consumed.fat_g)} g | Węglowodany: ${round1(consumed.carbs_g)} g.`,
+      `DO DOMKNIĘCIA POZOSTAŁO: ${Math.round(remaining.kcal)} kcal | Białko: ${round1(remaining.protein_g)} g | Tłuszcz: ${round1(remaining.fat_g)} g | Węglowodany: ${round1(remaining.carbs_g)} g.`,
+    ];
+
+    if (Array.isArray(favoriteProducts) && favoriteProducts.length > 0) {
+      const topFavs = favoriteProducts.slice(0, 15).map((p) => {
+        const unit = p.unit_type === "piece" ? `1 ${p.unit_label}` : "100 g";
+        return `- ${p.name}${p.brand ? ` (${p.brand})` : ""}: ${Math.round(p.kcal)} kcal, B:${p.protein_g}g, T:${p.fat_g}g, W:${p.carbs_g}g / ${unit}`;
+      });
+      lines.push(`\nUlubione produkty użytkownika (możesz z nich korzystać):\n${topFavs.join("\n")}`);
+    }
+
+    if (String(userPrefs || "").trim()) {
+      lines.push(`\nDodatkowe życzenie użytkownika na ten posiłek: ${String(userPrefs).trim()}`);
+    }
+
+    lines.push("\nZaproponuj 3 konkretne, szybkie posiłki dopasowane do pozostałych makroskładników.");
+    const promptText = lines.join("\n");
+
+    const emitStatus = (msg) => typeof onStatus === "function" && onStatus(msg);
+    const emitReq = () => typeof onRequestSent === "function" && onRequestSent();
+
+    emitStatus(`Gemini (${primary}) dobiera 3 posiłki pod Twoje makro...`);
+    emitReq();
+
+    try {
+      const res = await executeSingleModelMacroSuggestions({
+        apiKey: cleanKey,
+        modelName: primary,
+        systemText,
+        promptText,
+      });
+      res.used_model = primary;
+      res.retried = false;
+      return res;
+    } catch (firstErr) {
+      if (!autoRetryEnabled || !isRetryableError(firstErr)) {
+        throw firstErr;
+      }
+
+      const reasonTag = firstErr.status
+        ? `błąd ${firstErr.status}`
+        : firstErr.isTimeout
+        ? "timeout"
+        : "błąd połączenia";
+      const isSameModel = fallback === primary;
+      emitStatus(
+        isSameModel
+          ? `Wystąpił ${reasonTag} na ${primary} — ponawiam próbę...`
+          : `Wystąpił ${reasonTag} na ${primary} — przełączam na zapasowy: ${fallback}...`
+      );
+
+      await delay(isSameModel ? 1400 : 700);
+      emitReq();
+
+      try {
+        const retryRes = await executeSingleModelMacroSuggestions({
+          apiKey: cleanKey,
+          modelName: fallback,
+          systemText,
+          promptText,
+        });
+        retryRes.used_model = fallback;
+        retryRes.retried = true;
+        retryRes.primary_failed_model = primary;
+        retryRes.fallback_reason = reasonTag;
+        return retryRes;
+      } catch (secondErr) {
+        const secondReason = secondErr.status ? `HTTP ${secondErr.status}` : secondErr.message;
+        throw new Error(
+          `Nie udało się wygenerować propozycji na modelu głównym (${primary}: ${reasonTag}) ani na zapasowym (${fallback}: ${secondReason}).`
+        );
+      }
+    }
+  }
+
   async function testConnection(apiKey, modelName) {
     const cleanKey = String(apiKey || "").trim();
     if (!cleanKey) {
@@ -445,6 +681,7 @@ Zasady działania:
   global.CaloGemini = {
     AVAILABLE_MODELS,
     analyzeMeal,
+    suggestMacroMeals,
     testConnection,
     _extractVisibleText: extractVisibleText,
     _parseJsonRobust: parseJsonRobust,
