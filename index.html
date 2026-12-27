@@ -45,7 +45,7 @@
         <img src="./icons/icon.svg" alt="CaloVision" class="brand-logo" />
         <div>
           <span class="brand-name">CaloVision</span>
-          <span class="brand-sub">PWA v5 • AI + Google + Pro</span>
+          <span class="brand-sub">PWA v6 • Helium → Hydrogen + Lite</span>
         </div>
       </div>
       <div class="top-actions">
@@ -268,30 +268,56 @@
             <input type="password" id="setApiKey" placeholder="Wklej klucz AIza... (zostaw puste, by zachować obecny)" autocomplete="off" />
           </label>
 
-          <label class="field">
-            <span>Model główny Gemini</span>
-            <select id="setModelSelect"></select>
-          </label>
+          <div class="sub-panel">
+            <div class="sub-panel-title">🍽️ Dania z talerza (zdjęcia posiłków)</div>
+            <p class="muted" style="font-size:0.77rem;">
+              Domyślna kolejność: najpierw <strong>Helium</strong>, a po wykorzystaniu limitu (429) lub błędzie 503 automatycznie <strong>Hydrogen</strong> (i dalej model ogólny). Możesz tu ręcznie zmienić na dowolny inny model.
+            </p>
 
-          <label class="field">
-            <span>Lub własna nazwa modelu głównego (opcjonalnie)</span>
-            <input type="text" id="setCustomModel" placeholder="np. gemini-3.8-flash lub gemini-2.5-flash" />
-          </label>
+            <label class="field">
+              <span>1. Model pierwszego wyboru (dania z talerza)</span>
+              <select id="setPlatePrimarySelect"></select>
+            </label>
+
+            <label class="field" id="plateSecondaryField">
+              <span>2. Model drugiego wyboru po wyczerpaniu limitu</span>
+              <select id="setPlateSecondarySelect"></select>
+            </label>
+
+            <label class="field">
+              <span>Lub ręcznie wpisany własny model dla talerza (opcjonalnie)</span>
+              <input type="text" id="setPlateCustomModel" placeholder="Zostaw puste, aby użyć listy powyżej (np. gemma-4-31b-it)" />
+            </label>
+          </div>
+
+          <div class="sub-panel">
+            <div class="sub-panel-title">🏷️ Pozostałe zdjęcia (etykiety/catering), opisy i „Domknij makro”</div>
+
+            <label class="field">
+              <span>Model domyślny (etykiety, tekst, Domknij makro + 3. zapas talerza)</span>
+              <select id="setModelSelect"></select>
+            </label>
+
+            <label class="field">
+              <span>Lub własna nazwa modelu domyślnego (opcjonalnie)</span>
+              <input type="text" id="setCustomModel" placeholder="np. gemini-3.5-flash-lite lub gemma-4-31b-it" />
+            </label>
+
+            <label class="field" id="fallbackModelField">
+              <span>Model zapasowy dla pozostałych zadań</span>
+              <select id="setFallbackModelSelect"></select>
+            </label>
+          </div>
 
           <div class="sub-panel">
             <label class="checkbox-field">
               <input type="checkbox" id="setAutoRetry" />
-              <span><strong>Auto-retry:</strong> po 1 nieudanej próbie (np. 503/429) przełącz na model zapasowy</span>
-            </label>
-
-            <label class="field" id="fallbackModelField">
-              <span>Model zapasowy dla auto-retry</span>
-              <select id="setFallbackModelSelect"></select>
+              <span><strong>Auto-retry:</strong> automatycznie przełączaj na kolejny model po limicie (429) lub błędzie (503)</span>
             </label>
 
             <label class="checkbox-field">
               <input type="checkbox" id="setMacroSearchGrounding" />
-              <span><strong>Wyszukiwanie Google w „Domknij makro”:</strong> sprawdzaj w sieci prawdziwe makro produktów sklepowych (np. Żabka, Lidl)</span>
+              <span><strong>Wyszukiwanie Google w „Domknij makro”:</strong> wymaga planu Tier 1 (na Free Tier automatycznie przełączy się na zwykły tryb)</span>
             </label>
 
             <label class="checkbox-field">
@@ -306,6 +332,7 @@
           </div>
           <div id="apiTestBox" class="inline-box hidden"></div>
           <small id="aiUsageDetailText" class="muted">Dzisiejsze zapytania AI: 0 (reset limitów Google ok. 9:00 PL)</small>
+          <div id="aiUsageByModelBox" class="model-usage-pills"></div>
         </div>
 
         <div class="card settings-card">
@@ -422,6 +449,7 @@
             <button type="button" id="modeBtnMeal" class="mode-btn active" data-mode="meal">🍽️ Posiłek / Opis</button>
             <button type="button" id="modeBtnLabel" class="mode-btn" data-mode="label">🏷️ Etykieta / Catering</button>
           </div>
+          <div id="activeModelHint" class="active-model-hint">Model: gemini-3.5-flash-lite</div>
 
           <div id="photoPreviewWrap" class="photo-preview-wrap hidden">
             <img id="photoPreviewImg" alt="Podgląd posiłku" />
@@ -470,7 +498,10 @@
             <img id="reviewThumb" class="review-thumb hidden" alt="Posiłek" />
             <div class="review-meta">
               <div class="review-badges">
-                <span id="confidenceBadge" class="conf-badge">Pewność: średnia</span>
+                <div class="review-badges-left">
+                  <span id="confidenceBadge" class="conf-badge">Pewność: średnia</span>
+                  <span id="usedModelBadge" class="model-badge hidden"></span>
+                </div>
                 <select id="mealSlotSelect" class="slot-select"></select>
               </div>
               <input type="text" id="mealNameInput" class="meal-name-input" placeholder="Nazwa posiłku (np. Twaróg z pieczywem)" />
@@ -770,7 +801,7 @@
         </div>
 
         <label class="checkbox-field" style="font-size:0.81rem;">
-          <input type="checkbox" id="mcUseSearchCheck" checked />
+          <input type="checkbox" id="mcUseSearchCheck" />
           <span>🌐 Sprawdź w Google kaloryczność produktów markowych / ze sklepu</span>
         </label>
 

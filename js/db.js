@@ -11,10 +11,16 @@
 
   const DEFAULT_SETTINGS = {
     gemini_api_key: "",
-    gemini_model: "gemini-3.8-flash",
+    // Dania z talerza (zdjęcia posiłków): 1. Helium -> 2. Hydrogen -> 3. model domyślny
+    plate_model_primary: "gemini-helium",
+    plate_model_secondary: "gemini-4-hydrogen",
+    plate_model_custom: "",
+    // Pozostałe zdjęcia (etykiety/catering), opisy tekstowe, Domknij makro: domyślnie 3.5 Flash-Lite
+    gemini_model: "gemini-3.5-flash-lite",
     auto_retry_enabled: true,
-    fallback_model: "gemini-3.5-flash-lite",
-    macro_search_grounding: true,
+    fallback_model: "gemini-3.8-flash",
+    macro_search_grounding: false,
+    v6_routing_migrated: false,
     daily_kcal: 2200,
     daily_protein_g: 180,
     daily_fat_g: 70,
@@ -27,6 +33,7 @@
     pin_hash: "",
     ai_usage_date: "",
     ai_usage_count: 0,
+    ai_usage_by_model: "{}",
   };
 
   const INT_KEYS = new Set([
@@ -42,6 +49,7 @@
     "auto_retry_enabled",
     "voice_auto_send",
     "macro_search_grounding",
+    "v6_routing_migrated",
   ]);
 
   let dbPromise = null;
@@ -217,20 +225,44 @@
     return next;
   }
 
+  function parseUsageMap(raw) {
+    if (!raw || typeof raw !== "string") return {};
+    try {
+      const obj = JSON.parse(raw);
+      return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+
   async function getAiUsageToday() {
     const s = await getSettings();
     const todayPt = getApiQuotaDateIso();
     if (s.ai_usage_date !== todayPt) {
-      return { date: todayPt, count: 0 };
+      return { date: todayPt, count: 0, byModel: {} };
     }
-    return { date: todayPt, count: Math.max(0, Number(s.ai_usage_count) || 0) };
+    return {
+      date: todayPt,
+      count: Math.max(0, Number(s.ai_usage_count) || 0),
+      byModel: parseUsageMap(s.ai_usage_by_model),
+    };
   }
 
-  async function incrementAiUsage(delta = 1) {
+  async function incrementAiUsage(delta = 1, modelName = "") {
     const cur = await getAiUsageToday();
-    const nextCount = cur.count + Math.max(1, Number(delta) || 1);
-    await saveSettings({ ai_usage_date: cur.date, ai_usage_count: nextCount });
-    return { date: cur.date, count: nextCount };
+    const inc = Math.max(1, Number(delta) || 1);
+    const nextCount = cur.count + inc;
+    const byModel = { ...cur.byModel };
+    const cleanModel = String(modelName || "").trim().replace(/^models\//, "");
+    if (cleanModel) {
+      byModel[cleanModel] = (Number(byModel[cleanModel]) || 0) + inc;
+    }
+    await saveSettings({
+      ai_usage_date: cur.date,
+      ai_usage_count: nextCount,
+      ai_usage_by_model: JSON.stringify(byModel),
+    });
+    return { date: cur.date, count: nextCount, byModel };
   }
 
   // ---------- MEALS ----------
@@ -826,6 +858,8 @@
       delete s.pin_hash;
       delete s.ai_usage_date;
       delete s.ai_usage_count;
+      delete s.ai_usage_by_model;
+      delete s.v6_routing_migrated;
       await saveSettings(s);
     }
 

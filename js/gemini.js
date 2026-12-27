@@ -4,12 +4,13 @@
   const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
   const AVAILABLE_MODELS = [
-    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (szybki, polecany)" },
-    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (najwyższy limit, stabilny)" },
-    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (nowy ogólny)" },
-    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (stabilny zapasowy)" },
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (sprawdzony klasyk)" },
-    { id: "gemini-helium", label: "Gemini Helium (najnowszy szybki)" },
+    { id: "gemini-helium", label: "Gemini Helium (najlepszy do dań z talerza • 20/d)", freeRpd: 20 },
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (b. dobry do talerza • 20/d)", freeRpd: 20 },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (etykiety/reszta • 500/d)", freeRpd: 500 },
+    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (dobry ogólny • 20/d)", freeRpd: 20 },
+    { id: "gemma-4-31b-it", label: "Gemma 4 31B IT (duży darmowy zapas)", freeRpd: 14400 },
+    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (starsze projekty)", freeRpd: 1000 },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (przekierowuje na 3.5 Lite)", freeRpd: 500 },
   ];
 
   const MEAL_SYSTEM_PROMPT = `Jesteś precyzyjnym asystentem dietetycznym analizującym zdjęcia posiłków, etykiety produktów i opisy tekstowe.
@@ -417,9 +418,29 @@ Zasady działania:
     return normalizeAnalysis(parsed);
   }
 
+  function normalizeModelQueue(modelQueue, primaryFallback, secondaryFallback, autoRetryEnabled) {
+    const rawList = Array.isArray(modelQueue) && modelQueue.length
+      ? modelQueue
+      : autoRetryEnabled
+      ? [primaryFallback, secondaryFallback]
+      : [primaryFallback];
+
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of rawList) {
+      const m = String(item || "").trim().replace(/^models\//, "");
+      if (!m || seen.has(m)) continue;
+      seen.add(m);
+      cleaned.push(m);
+    }
+    if (!cleaned.length) cleaned.push("gemini-3.5-flash-lite");
+    return autoRetryEnabled ? cleaned : [cleaned[0]];
+  }
+
   async function analyzeMeal({
     apiKey,
     modelName,
+    modelQueue = null,
     autoRetryEnabled = true,
     fallbackModel = "gemini-3.5-flash-lite",
     mode = "meal",
@@ -440,8 +461,12 @@ Zasady działania:
       throw new Error("Dodaj zdjęcie posiłku albo wpisz opis tekstowy.");
     }
 
-    const primary = String(modelName || "gemini-3.8-flash").trim().replace(/^models\//, "");
-    const fallback = String(fallbackModel || "gemini-3.5-flash-lite").trim().replace(/^models\//, "");
+    const queue = normalizeModelQueue(
+      modelQueue,
+      modelName || "gemini-3.5-flash-lite",
+      fallbackModel || "gemini-3.8-flash",
+      Boolean(autoRetryEnabled)
+    );
 
     let systemText = mode === "label" ? LABEL_SYSTEM_PROMPT : MEAL_SYSTEM_PROMPT;
     if (String(customContext || "").trim()) {
@@ -488,69 +513,67 @@ Zasady działania:
     const emitStatus = (msg) => {
       if (typeof onStatus === "function") onStatus(msg);
     };
-    const emitReq = () => {
-      if (typeof onRequestSent === "function") onRequestSent();
+    const emitReq = (usedModel) => {
+      if (typeof onRequestSent === "function") onRequestSent(usedModel);
     };
 
-    emitStatus(
-      mode === "label"
-        ? `Odczyt etykiety (${primary})...`
-        : `Gemini (${primary}) analizuje posiłek...`
-    );
-    emitReq();
-
-    try {
-      const result = await executeSingleModelAnalysis({
-        apiKey: cleanKey,
-        modelName: primary,
-        systemText,
-        promptText,
-        imageBase64,
-        mimeType,
-      });
-      result.used_model = primary;
-      result.retried = false;
-      return result;
-    } catch (firstErr) {
-      if (!autoRetryEnabled || !isRetryableError(firstErr)) {
-        throw firstErr;
+    const failedAttempts = [];
+    for (let idx = 0; idx < queue.length; idx++) {
+      const currentModel = queue[idx];
+      if (idx === 0) {
+        emitStatus(
+          mode === "label"
+            ? `Odczyt etykiety (${currentModel})...`
+            : imageBase64
+            ? `Analiza talerza (${currentModel})...`
+            : `Gemini (${currentModel}) analizuje opis...`
+        );
+      } else {
+        const prev = failedAttempts[failedAttempts.length - 1];
+        const labelReason = prev.status === 429 ? "wyczerpany limit (429)" : prev.reason;
+        emitStatus(`${prev.model}: ${labelReason} — przełączam na ${currentModel}...`);
+        await delay(550);
       }
 
-      const reasonTag = firstErr.status
-        ? `błąd ${firstErr.status}`
-        : firstErr.isTimeout
-        ? "timeout"
-        : "błąd połączenia";
-
-      const isSameModel = fallback === primary;
-      emitStatus(
-        isSameModel
-          ? `Wystąpił ${reasonTag} na ${primary} — ponawiam próbę...`
-          : `Wystąpił ${reasonTag} na ${primary} — przełączam na zapasowy: ${fallback}...`
-      );
-
-      await delay(isSameModel ? 1400 : 700);
-      emitReq();
+      emitReq(currentModel);
 
       try {
-        const retryResult = await executeSingleModelAnalysis({
+        const result = await executeSingleModelAnalysis({
           apiKey: cleanKey,
-          modelName: fallback,
+          modelName: currentModel,
           systemText,
           promptText,
           imageBase64,
           mimeType,
         });
-        retryResult.used_model = fallback;
-        retryResult.retried = true;
-        retryResult.primary_failed_model = primary;
-        retryResult.fallback_reason = reasonTag;
-        return retryResult;
-      } catch (secondErr) {
-        const secondReason = secondErr.status ? `HTTP ${secondErr.status}` : secondErr.message;
-        throw new Error(
-          `Nie powiodła się analiza na modelu głównym (${primary}: ${reasonTag}) ani na zapasowym (${fallback}: ${secondReason}). Spróbuj ponownie za chwilę.`
-        );
+        result.used_model = currentModel;
+        result.retried = idx > 0;
+        result.failed_attempts = failedAttempts;
+        if (idx > 0) {
+          result.primary_failed_model = failedAttempts[0].model;
+          result.fallback_reason = failedAttempts[0].reason;
+        }
+        return result;
+      } catch (err) {
+        const reasonTag = err.status
+          ? err.status === 429
+            ? "limit 429"
+            : `błąd ${err.status}`
+          : err.isTimeout
+          ? "timeout"
+          : "błąd połączenia";
+        failedAttempts.push({ model: currentModel, status: err.status || 0, reason: reasonTag });
+
+        const hasNext = idx + 1 < queue.length;
+        if (!hasNext || !isRetryableError(err)) {
+          if (failedAttempts.length <= 1) {
+            throw err;
+          }
+          const summaryStr = failedAttempts.map((f) => `${f.model} (${f.reason})`).join(" → ");
+          throw new Error(
+            `Nie powiodła się analiza na żadnym z modeli: ${summaryStr}. Możesz ręcznie wybrać inny model w Ustawieniach lub spróbować ponownie za chwilę.`
+          );
+        }
       }
     }
   }
@@ -616,6 +639,7 @@ Zasady działania:
       };
     };
 
+    let searchFallbackNotice = "";
     if (useSearchGrounding) {
       // Uwaga: połączenie tools:[{google_search:{}}] z responseMimeType:"application/json" zwraca 400 na części modeli,
       // dlatego w trybie Search Grounding wymuszamy JSON promptem i parsujemy odpornie przez parseJsonRobust().
@@ -635,16 +659,19 @@ Zasady działania:
         const grounding = extractGroundingSources(searchResp);
         return normalizeMacroSuggestions(parsed, grounding);
       } catch (searchErr) {
-        // Błędy klucza/sieci/503/429 propagujemy dalej (np. do auto-retry na zapasowy model),
-        // natomiast 400 (brak wsparcia google_search na danym modelu) lub błąd parsowania JSON -> fallback bez Search
         const isInvalidKey =
           searchErr.status === 401 ||
           searchErr.status === 403 ||
           (searchErr.status === 400 && /api key|API_KEY_INVALID/i.test(searchErr.rawMessage || ""));
-        if (isInvalidKey || isRetryableError(searchErr)) {
+        // Przy 429 w trybie Search (na Free Tier limit Google Search = 0) nie przerywamy od razu,
+        // tylko schodzimy do zwykłego trybu bez Search na tym samym modelu.
+        if (isInvalidKey || (isRetryableError(searchErr) && Number(searchErr.status) !== 429)) {
           throw searchErr;
         }
-        // Fallback na ten sam model bez narzędzia google_search
+        searchFallbackNotice =
+          Number(searchErr.status) === 429
+            ? "Wyszukiwanie Google ma limit 0 na darmowym planie API (błąd 429) — automatycznie użyto trybu standardowego."
+            : "Ten model nie obsłużył narzędzia Google Search — użyto trybu standardowego.";
       }
     }
 
@@ -661,7 +688,12 @@ Zasady działania:
 
     const visibleText = extractVisibleText(response);
     const parsed = parseJsonRobust(visibleText);
-    return normalizeMacroSuggestions(parsed, { used: false, queries: [], sources: [] });
+    return normalizeMacroSuggestions(parsed, {
+      used: false,
+      queries: [],
+      sources: [],
+      fallbackNotice: searchFallbackNotice,
+    });
   }
 
   async function suggestMacroMeals({
@@ -684,8 +716,8 @@ Zasady działania:
       throw new Error("Brak klucza Gemini API. Wpisz go w zakładce Ustawienia i kliknij Zapisz.");
     }
 
-    const primary = String(modelName || "gemini-3.8-flash").trim().replace(/^models\//, "");
-    const fallback = String(fallbackModel || "gemini-3.5-flash-lite").trim().replace(/^models\//, "");
+    const primary = String(modelName || "gemini-3.5-flash-lite").trim().replace(/^models\//, "");
+    const fallback = String(fallbackModel || "gemini-3.8-flash").trim().replace(/^models\//, "");
 
     let systemText = MACRO_CLOSER_SYSTEM_PROMPT;
     if (String(customContext || "").trim()) {
@@ -717,14 +749,14 @@ Zasady działania:
     const promptText = lines.join("\n");
 
     const emitStatus = (msg) => typeof onStatus === "function" && onStatus(msg);
-    const emitReq = () => typeof onRequestSent === "function" && onRequestSent();
+    const emitReq = (usedModel) => typeof onRequestSent === "function" && onRequestSent(usedModel);
 
     emitStatus(
       useSearchGrounding
         ? `Gemini (${primary}) sprawdza produkty w Google i dobiera 3 posiłki...`
         : `Gemini (${primary}) dobiera 3 posiłki pod Twoje makro...`
     );
-    emitReq();
+    emitReq(primary);
 
     try {
       const res = await executeSingleModelMacroSuggestions({
@@ -755,7 +787,7 @@ Zasady działania:
       );
 
       await delay(isSameModel ? 1400 : 700);
-      emitReq();
+      emitReq(fallback);
 
       try {
         const retryRes = await executeSingleModelMacroSuggestions({

@@ -462,7 +462,7 @@
     $("mcRemP").textContent = `${remaining.protein_g} g`;
     $("mcRemF").textContent = `${remaining.fat_g} g`;
     $("mcRemC").textContent = `${remaining.carbs_g} g`;
-    $("mcUseSearchCheck").checked = Boolean(settings.macro_search_grounding ?? true);
+    $("mcUseSearchCheck").checked = Boolean(settings.macro_search_grounding);
 
     $("macroCloserLoading").classList.add("hidden");
     $("macroCloserModal").classList.remove("hidden");
@@ -516,18 +516,25 @@
         onStatus: (msg) => {
           $("macroLoadingText").textContent = msg;
         },
-        onRequestSent: () => {
-          CaloDB.incrementAiUsage(1)
+        onRequestSent: (usedModel) => {
+          CaloDB.incrementAiUsage(1, usedModel)
             .then(() => window.CaloApp && window.CaloApp.refreshAiUsage())
             .catch(() => {});
         },
       });
 
       proState.macroSuggestions = res.suggestions;
+      const infoParts = [];
       if (res.retried) {
-        showMacroInfo(
-          `Auto-retry: po błędzie (${res.fallback_reason}) na ${res.primary_failed_model} propozycje wygenerowano modelem zapasowym ${res.used_model}.`
+        infoParts.push(
+          `Auto-retry: po błędzie (${res.fallback_reason}) na ${res.primary_failed_model} użyto modelu ${res.used_model}.`
         );
+      }
+      if (res.grounding && res.grounding.fallbackNotice) {
+        infoParts.push(res.grounding.fallbackNotice);
+      }
+      if (infoParts.length) {
+        showMacroInfo(infoParts.join(" "));
       }
 
       if (res.summary) {

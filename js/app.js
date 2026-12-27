@@ -14,12 +14,14 @@
     currentDate: CaloDB.getLocalTodayIso(),
     settings: { ...CaloDB.DEFAULT_SETTINGS },
     aiUsageToday: 0,
+    aiUsageByModel: {},
     dayData: null,
     products: [],
 
     // Meal modal state
     editingMealId: null,
     captureMode: "meal", // "meal" | "label"
+    lastAnalysisMode: "meal",
     preferredSlot: null,
     pendingAiBase64: null,
     pendingThumbDataUrl: null,
@@ -186,18 +188,67 @@
 
   // ---------- DATA LOADING ----------
   async function loadSettings() {
-    state.settings = await CaloDB.getSettings();
+    let s = await CaloDB.getSettings();
+    // Jednorazowa aktualizacja domyślnego routingu v6 (zachowuje klucz API, cele, posiłki i produkty)
+    if (!s.v6_routing_migrated) {
+      s = await CaloDB.saveSettings({
+        plate_model_primary: "gemini-helium",
+        plate_model_secondary: "gemini-4-hydrogen",
+        plate_model_custom: "",
+        gemini_model: "gemini-3.5-flash-lite",
+        fallback_model: "gemini-3.8-flash",
+        macro_search_grounding: false,
+        v6_routing_migrated: true,
+      });
+    }
+    state.settings = s;
     const usage = await CaloDB.getAiUsageToday();
     state.aiUsageToday = usage.count;
+    state.aiUsageByModel = usage.byModel || {};
     renderApiStatus();
     await renderSettingsUI();
+  }
+
+  function renderAiUsageByModelPills() {
+    const box = $("aiUsageByModelBox");
+    if (!box) return;
+    const map = state.aiUsageByModel || {};
+    const limitMap = {};
+    CaloGemini.AVAILABLE_MODELS.forEach((m) => {
+      if (m.freeRpd) limitMap[m.id] = m.freeRpd;
+    });
+
+    const primaryPlate = (state.settings.plate_model_custom || state.settings.plate_model_primary || "gemini-helium").trim();
+    const secondaryPlate = (state.settings.plate_model_secondary || "gemini-4-hydrogen").trim();
+    const generalModel = (state.settings.gemini_model || "gemini-3.5-flash-lite").trim();
+
+    const orderedKeys = [];
+    [primaryPlate, secondaryPlate, generalModel, ...Object.keys(map)].forEach((k) => {
+      if (k && !orderedKeys.includes(k)) orderedKeys.push(k);
+    });
+
+    box.innerHTML = "";
+    orderedKeys.forEach((modelId) => {
+      const used = Number(map[modelId]) || 0;
+      const rpd = limitMap[modelId];
+      const chip = document.createElement("span");
+      let cls = "usage-chip";
+      if (rpd && used >= rpd) cls += " full";
+      else if (rpd && used >= Math.round(rpd * 0.75)) cls += " warn";
+      chip.className = cls;
+      const shortName = modelId.replace(/^gemini-/, "");
+      chip.textContent = rpd ? `${shortName}: ${used}/${rpd}` : `${shortName}: ${used}`;
+      box.appendChild(chip);
+    });
   }
 
   async function refreshAiUsageUi() {
     const usage = await CaloDB.getAiUsageToday();
     state.aiUsageToday = usage.count;
+    state.aiUsageByModel = usage.byModel || {};
     $("aiCounterPill").textContent = `AI: ${state.aiUsageToday}`;
     $("aiUsageDetailText").textContent = `Dzisiejsze zapytania AI: ${state.aiUsageToday} (reset limitów Google ok. 9:00 PL)`;
+    renderAiUsageByModelPills();
   }
 
   async function loadDay(isoDate) {
@@ -1098,9 +1149,44 @@
     });
   }
 
+  function resolveModelPlan(mode, hasImage) {
+    const s = state.settings;
+    const isPlatePhoto = mode === "meal" && Boolean(hasImage);
+    const generalModel = (s.gemini_model || "gemini-3.5-flash-lite").trim();
+    const generalFallback = (s.fallback_model || "gemini-3.8-flash").trim();
+
+    if (isPlatePhoto) {
+      const p1 = (s.plate_model_custom || s.plate_model_primary || "gemini-helium").trim();
+      const p2 = (s.plate_model_secondary || "gemini-4-hydrogen").trim();
+      const rawQueue = s.auto_retry_enabled ? [p1, p2, generalModel] : [p1];
+      const queue = [...new Set(rawQueue.filter(Boolean))];
+      return { isPlatePhoto: true, queue };
+    }
+
+    const rawQueue = s.auto_retry_enabled ? [generalModel, generalFallback] : [generalModel];
+    const queue = [...new Set(rawQueue.filter(Boolean))];
+    return { isPlatePhoto: false, queue };
+  }
+
+  function updateActiveModelHint() {
+    const el = $("activeModelHint");
+    if (!el) return;
+    const hasPhoto = Boolean(state.pendingAiBase64 || state.pendingThumbDataUrl);
+    const plan = resolveModelPlan(state.captureMode, hasPhoto);
+    const chain = plan.queue.join(" → ");
+    if (plan.isPlatePhoto) {
+      el.textContent = `🍽️ Danie z talerza: ${chain}`;
+    } else if (state.captureMode === "label") {
+      el.textContent = `🏷️ Etykieta / Catering: ${chain}`;
+    } else {
+      el.textContent = `✍️ Opis tekstowy (bez zdjęcia talerza): ${chain}`;
+    }
+  }
+
   function syncFallbackSelectVisibility() {
     const enabled = $("setAutoRetry").checked;
     $("fallbackModelField").classList.toggle("hidden", !enabled);
+    $("plateSecondaryField").classList.toggle("hidden", !enabled);
   }
 
   async function renderSettingsUI() {
@@ -1110,44 +1196,40 @@
       : "(brak klucza)";
     $("setApiKey").value = "";
 
-    const sel = $("setModelSelect");
-    const fbSel = $("setFallbackModelSelect");
-    sel.innerHTML = "";
-    fbSel.innerHTML = "";
-    let matchedPrimary = false;
-    let matchedFallback = false;
-
-    CaloGemini.AVAILABLE_MODELS.forEach((m) => {
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      opt.textContent = m.label;
-      if (m.id === s.gemini_model) {
-        opt.selected = true;
-        matchedPrimary = true;
+    const fillModelSelect = (selectEl, selectedId, allowCustomFallbackOption = false) => {
+      selectEl.innerHTML = "";
+      let matched = false;
+      CaloGemini.AVAILABLE_MODELS.forEach((m) => {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label;
+        if (m.id === selectedId) {
+          opt.selected = true;
+          matched = true;
+        }
+        selectEl.appendChild(opt);
+      });
+      if (!matched && selectedId && allowCustomFallbackOption) {
+        const customOpt = document.createElement("option");
+        customOpt.value = selectedId;
+        customOpt.textContent = selectedId;
+        customOpt.selected = true;
+        selectEl.appendChild(customOpt);
+        matched = true;
       }
-      sel.appendChild(opt);
+      return matched;
+    };
 
-      const fbOpt = document.createElement("option");
-      fbOpt.value = m.id;
-      fbOpt.textContent = m.label;
-      if (m.id === s.fallback_model) {
-        fbOpt.selected = true;
-        matchedFallback = true;
-      }
-      fbSel.appendChild(fbOpt);
-    });
+    const matchedPlate1 = fillModelSelect($("setPlatePrimarySelect"), s.plate_model_primary || "gemini-helium", false);
+    fillModelSelect($("setPlateSecondarySelect"), s.plate_model_secondary || "gemini-4-hydrogen", true);
+    $("setPlateCustomModel").value = s.plate_model_custom || (matchedPlate1 ? "" : s.plate_model_primary || "");
 
-    if (!matchedFallback && s.fallback_model) {
-      const customFbOpt = document.createElement("option");
-      customFbOpt.value = s.fallback_model;
-      customFbOpt.textContent = s.fallback_model;
-      customFbOpt.selected = true;
-      fbSel.appendChild(customFbOpt);
-    }
+    const matchedGeneral = fillModelSelect($("setModelSelect"), s.gemini_model || "gemini-3.5-flash-lite", false);
+    fillModelSelect($("setFallbackModelSelect"), s.fallback_model || "gemini-3.8-flash", true);
+    $("setCustomModel").value = matchedGeneral ? "" : s.gemini_model || "";
 
-    $("setCustomModel").value = matchedPrimary ? "" : s.gemini_model || "";
     $("setAutoRetry").checked = Boolean(s.auto_retry_enabled);
-    $("setMacroSearchGrounding").checked = Boolean(s.macro_search_grounding ?? true);
+    $("setMacroSearchGrounding").checked = Boolean(s.macro_search_grounding);
     $("setVoiceAutoSend").checked = Boolean(s.voice_auto_send);
     syncFallbackSelectVisibility();
 
@@ -1196,6 +1278,7 @@
         "Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo podyktuj głosowo...";
       $("btnRunAi").textContent = "✨ Analizuj z Gemini AI";
     }
+    updateActiveModelHint();
   }
 
   function resetModalState() {
@@ -1298,6 +1381,7 @@
       state.pendingThumbDataUrl = processed.thumbDataUrl;
       $("photoPreviewImg").src = processed.thumbDataUrl;
       $("photoPreviewWrap").classList.remove("hidden");
+      updateActiveModelHint();
     } catch (err) {
       showModalError(err.message || "Nie udało się przetworzyć zdjęcia.");
     }
@@ -1308,6 +1392,7 @@
     state.pendingThumbDataUrl = null;
     $("photoPreviewImg").src = "";
     $("photoPreviewWrap").classList.add("hidden");
+    updateActiveModelHint();
   }
 
   async function runAiAnalysis(isRefine = false) {
@@ -1343,19 +1428,23 @@
       }
     }
 
-    $("loadingText").textContent = `Gemini (${state.settings.gemini_model}) analizuje...`;
-    $("loadingSubText").textContent = state.settings.auto_retry_enabled
-      ? `Auto-retry aktywne (zapasowy: ${state.settings.fallback_model})`
-      : "Auto-retry wyłączone";
+    const effectiveMode = isRefine ? (state.lastAnalysisMode || "meal") : state.captureMode;
+    state.lastAnalysisMode = effectiveMode;
+    const plan = resolveModelPlan(effectiveMode, Boolean(imageBase64));
+
+    $("loadingText").textContent = `Gemini (${plan.queue[0]}) analizuje...`;
+    $("loadingSubText").textContent =
+      plan.queue.length > 1
+        ? `Kolejność modeli: ${plan.queue.join(" → ")}`
+        : "Auto-retry wyłączone";
     showModalStep("stepLoading");
 
     try {
       const result = await CaloGemini.analyzeMeal({
         apiKey,
-        modelName: state.settings.gemini_model,
+        modelQueue: plan.queue,
         autoRetryEnabled: Boolean(state.settings.auto_retry_enabled),
-        fallbackModel: state.settings.fallback_model,
-        mode: isRefine ? "meal" : state.captureMode,
+        mode: effectiveMode,
         imageBase64,
         mimeType: "image/jpeg",
         userNote: isRefine ? "" : note,
@@ -1365,8 +1454,8 @@
         onStatus: (msg) => {
           $("loadingText").textContent = msg;
         },
-        onRequestSent: () => {
-          CaloDB.incrementAiUsage(1).then(() => refreshAiUsageUi()).catch(() => {});
+        onRequestSent: (usedModel) => {
+          CaloDB.incrementAiUsage(1, usedModel).then(() => refreshAiUsageUi()).catch(() => {});
         },
       });
 
@@ -1377,9 +1466,10 @@
       $("refineBox").classList.remove("hidden");
       $("portionBar").classList.remove("hidden");
 
-      if (result.retried) {
+      if (result.retried && Array.isArray(result.failed_attempts) && result.failed_attempts.length) {
+        const skipped = result.failed_attempts.map((f) => `${f.model} (${f.reason})`).join(" → ");
         showRetryInfo(
-          `Auto-retry: po nieudanej próbie (${result.fallback_reason}) na ${result.primary_failed_model} analiza została wykonana modelem zapasowym ${result.used_model}.`
+          `Auto-przełączenie: ${skipped} — analizę wykonał model ${result.used_model}.`
         );
       }
 
@@ -1412,6 +1502,15 @@
       niska: "Pewność: niska",
     };
     $("confidenceBadge").textContent = confMap[data.confidence] || "Pewność: średnia";
+    const mBadge = $("usedModelBadge");
+    if (mBadge) {
+      if (data.used_model) {
+        mBadge.textContent = `AI: ${data.used_model.replace(/^gemini-/, "")}`;
+        mBadge.classList.remove("hidden");
+      } else {
+        mBadge.classList.add("hidden");
+      }
+    }
     $("mealSlotSelect").value = slot || guessDefaultSlot();
     $("mealNameInput").value = data.meal_name || "";
     $("aiNotesInput").value = data.notes || "";
@@ -1943,13 +2042,18 @@
 
     $("btnSaveSettings").onclick = async () => {
       const typedKey = $("setApiKey").value.trim();
-      const customModel = $("setCustomModel").value.trim();
+      const customGeneral = $("setCustomModel").value.trim();
+      const customPlate = $("setPlateCustomModel").value.trim();
       const updates = {
-        gemini_model: customModel || $("setModelSelect").value,
+        plate_model_primary: $("setPlatePrimarySelect").value,
+        plate_model_secondary: $("setPlateSecondarySelect").value,
+        plate_model_custom: customPlate,
+        gemini_model: customGeneral || $("setModelSelect").value,
         auto_retry_enabled: $("setAutoRetry").checked,
         fallback_model: $("setFallbackModelSelect").value,
         macro_search_grounding: $("setMacroSearchGrounding").checked,
         voice_auto_send: $("setVoiceAutoSend").checked,
+        v6_routing_migrated: true,
         daily_kcal: $("setKcal").value,
         daily_protein_g: $("setProtein").value,
         daily_fat_g: $("setFat").value,
@@ -1988,7 +2092,7 @@
 
       try {
         const res = await CaloGemini.testConnection(keyToTest, modelToTest);
-        await CaloDB.incrementAiUsage(1);
+        await CaloDB.incrementAiUsage(1, modelToTest);
         if (typedKey || modelToTest !== state.settings.gemini_model) {
           state.settings = await CaloDB.saveSettings({
             gemini_api_key: keyToTest,
@@ -2133,7 +2237,7 @@
         if (state.swRegistration.waiting) {
           showPwaUpdateBanner(state.swRegistration.waiting);
         } else {
-          showToast("Masz już najnowszą wersję aplikacji (v5).");
+          showToast("Masz już najnowszą wersję aplikacji (v6).");
         }
       } catch {
         showToast("Nie udało się sprawdzić aktualizacji (sprawdź połączenie).");
