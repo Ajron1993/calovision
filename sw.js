@@ -1,9 +1,10 @@
-const CACHE_NAME = "calovision-pwa-v8";
+const CACHE_NAME = "calovision-pwa-v9";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./css/style.css",
+  "./js/icons.js",
   "./js/db.js",
   "./js/image.js",
   "./js/gemini.js",

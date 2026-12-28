@@ -731,10 +731,90 @@
       ? Math.round(activeKcalDays.reduce((s, t) => s + t.kcal, 0) / activeKcalDays.length)
       : 0;
 
+    // --- Real TDEE estimation over up to 28 recent days ---
+    const tdeeWindowDays = 28;
+    const tdeePoints = [];
+    for (let i = tdeeWindowDays - 1; i >= 0; i--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - i);
+      const iso = formatIsoFromDate(d);
+      tdeePoints.push({
+        idx: tdeeWindowDays - 1 - i,
+        date: iso,
+        weight_kg: weightByDate[iso] !== undefined ? weightByDate[iso] : null,
+        ma7_kg: calcMa7At(d),
+        kcal: kcalByDate[iso] || 0,
+      });
+    }
+
+    const ma7Valid = tdeePoints.filter((p) => p.ma7_kg !== null);
+    const weightCount28 = tdeePoints.filter((p) => p.weight_kg !== null).length;
+    const kcalCount28 = tdeePoints.filter((p) => p.kcal > 0).length;
+
+    let tdee = {
+      ready: false,
+      estimated_tdee: null,
+      weekly_rate_kg: null,
+      avg_kcal_window: 0,
+      daily_energy_delta: 0,
+      span_days: 0,
+      kcal_days: kcalCount28,
+      weight_entries: weightCount28,
+      confidence: "niska",
+      reason: "collecting",
+    };
+
+    if (ma7Valid.length >= 2) {
+      const firstPt = ma7Valid[0];
+      const lastPt = ma7Valid[ma7Valid.length - 1];
+      const spanDays = lastPt.idx - firstPt.idx;
+      const inSpan = tdeePoints.slice(firstPt.idx, lastPt.idx + 1);
+      const spanKcalDays = inSpan.filter((p) => p.kcal > 0);
+      const spanWeights = inSpan.filter((p) => p.weight_kg !== null);
+
+      tdee.span_days = spanDays;
+      tdee.kcal_days = spanKcalDays.length;
+      tdee.weight_entries = spanWeights.length;
+
+      if (spanDays >= 7 && spanKcalDays.length >= 7 && spanWeights.length >= 4) {
+        const avgKcalWin = Math.round(
+          spanKcalDays.reduce((s, p) => s + p.kcal, 0) / spanKcalDays.length
+        );
+        const deltaKg = lastPt.ma7_kg - firstPt.ma7_kg;
+        const weeklyRateKg = Math.round(((deltaKg / spanDays) * 7) * 100) / 100;
+        const dailyEnergyDelta = Math.round((deltaKg * 7700) / spanDays);
+        const estTdee = Math.round(avgKcalWin - dailyEnergyDelta);
+
+        if (estTdee >= 1100 && estTdee <= 6000) {
+          let confidence = "niska";
+          if (spanDays >= 18 && spanKcalDays.length >= 14 && spanWeights.length >= 10) {
+            confidence = "wysoka";
+          } else if (spanDays >= 12 && spanKcalDays.length >= 10 && spanWeights.length >= 6) {
+            confidence = "srednia";
+          }
+          tdee = {
+            ready: true,
+            estimated_tdee: estTdee,
+            weekly_rate_kg: weeklyRateKg,
+            avg_kcal_window: avgKcalWin,
+            daily_energy_delta: dailyEnergyDelta,
+            span_days: spanDays,
+            kcal_days: spanKcalDays.length,
+            weight_entries: spanWeights.length,
+            confidence,
+            reason: "ok",
+          };
+        } else {
+          tdee.reason = "outlier";
+        }
+      }
+    }
+
     return {
       days: safeDays,
       timeline,
       recent_weights: [...allWeights].reverse().slice(0, 14),
+      tdee,
       summary: {
         latest_weight: latestEntry ? latestEntry.weight_kg : null,
         latest_date: latestEntry ? latestEntry.date : null,

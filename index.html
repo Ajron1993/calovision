@@ -35,7 +35,7 @@
   <div class="app-shell">
     <!-- SMOOTH PWA UPDATE BANNER -->
     <div id="pwaUpdateBanner" class="update-banner hidden">
-      <span>✨ Dostępna nowa wersja aplikacji</span>
+      <span class="ico-inline"><i data-icon="sparkles" data-ico-class="ico-sm"></i> Dostępna nowa wersja aplikacji</span>
       <button id="btnApplyPwaUpdate" class="btn-primary btn-xs" type="button">Odśwież teraz</button>
     </div>
 
@@ -45,7 +45,7 @@
         <img src="./icons/icon.svg" alt="CaloVision" class="brand-logo" />
         <div>
           <span class="brand-name">CaloVision</span>
-          <span class="brand-sub">PWA v7 • Helium → Hydrogen + Lite</span>
+          <span class="brand-sub">PWA v8 • Pro UI + Analityka</span>
         </div>
       </div>
       <div class="top-actions">
@@ -60,17 +60,17 @@
       <section id="tab-today" class="tab-view active">
         <div id="swipeDayArea" class="swipe-area">
           <div class="date-nav card">
-            <button id="prevDayBtn" class="icon-btn" type="button" aria-label="Poprzedni dzień">&#8592;</button>
+            <button id="prevDayBtn" class="icon-btn" type="button" aria-label="Poprzedni dzień"><i data-icon="chevronLeft"></i></button>
             <div class="date-center">
               <input type="date" id="datePicker" class="date-input" />
               <span id="dateHumanLabel" class="date-human">Dzisiaj</span>
             </div>
-            <button id="nextDayBtn" class="icon-btn" type="button" aria-label="Następny dzień">&#8594;</button>
+            <button id="nextDayBtn" class="icon-btn" type="button" aria-label="Następny dzień"><i data-icon="chevronRight"></i></button>
           </div>
 
           <div class="summary-card card">
             <div class="ring-column">
-              <div class="ring-wrap">
+              <div id="kcalRingToggle" class="ring-wrap ring-interactive" role="button" tabindex="0" title="Dotknij, aby przełączyć widok: Pozostało / Zjedzono">
                 <svg viewBox="0 0 180 180" class="calorie-ring">
                   <circle cx="90" cy="90" r="76" class="ring-track"></circle>
                   <circle cx="90" cy="90" r="76" id="kcalRingProgress" class="ring-progress"></circle>
@@ -78,7 +78,8 @@
                 <div class="ring-center">
                   <span id="kcalRemainingValue" class="ring-big">2200</span>
                   <span id="kcalRemainingLabel" class="ring-sub">kcal zostało</span>
-                  <span id="kcalConsumedText" class="ring-mini">0 / 2200 kcal</span>
+                  <span id="kcalConsumedText" class="ring-mini">0 / 2200 kcal (0%)</span>
+                  <span class="ring-tap-hint"><i data-icon="swap" data-ico-class="ico-xs"></i></span>
                 </div>
               </div>
             </div>
@@ -117,14 +118,14 @@
         <!-- Pro Strip: Morning Weight + Asystent "Domknij makro" -->
         <div class="pro-strip">
           <button id="btnTodayWeight" class="pro-pill weight-pill" type="button">
-            <span class="pro-ico">⚖️</span>
+            <span class="pro-ico"><i data-icon="scale"></i></span>
             <div class="pro-pill-text">
               <strong id="todayWeightValue">Wpisz wagę</strong>
               <small id="todayWeightSub">Śledź trend 7-dniowy</small>
             </div>
           </button>
           <button id="btnOpenMacroCloser" class="pro-pill macro-pill" type="button">
-            <span class="pro-ico">🎯</span>
+            <span class="pro-ico"><i data-icon="target"></i></span>
             <div class="pro-pill-text">
               <strong>Domknij makro</strong>
               <small>3 szybkie propozycje AI</small>
@@ -132,49 +133,23 @@
           </button>
         </div>
 
-        <!-- 6 Quick Action Tiles (3x2 desktop / 2x3 mobile) -->
-        <div class="quick-actions">
-          <button id="btnCamera" class="action-tile primary-tile" type="button">
-            <span class="tile-icon">📷</span>
-            <div>
-              <strong>Zrób zdjęcie</strong>
-              <small>Danie AI</small>
-            </div>
+        <!-- Compact 1-Row Quick Action Dock (więcej akcji w menu "+") -->
+        <div class="quick-actions-compact">
+          <button id="btnCamera" class="compact-tile primary-tile" type="button">
+            <span class="compact-ico"><i data-icon="camera"></i></span>
+            <strong>Zdjęcie</strong>
           </button>
-          <button id="btnBarcode" class="action-tile barcode-tile" type="button">
-            <span class="tile-icon">║█║</span>
-            <div>
-              <strong>Skanuj EAN</strong>
-              <small>Bez limitu AI</small>
-            </div>
+          <button id="btnBarcode" class="compact-tile barcode-tile" type="button">
+            <span class="compact-ico"><i data-icon="barcode"></i></span>
+            <strong>Skanuj EAN</strong>
           </button>
-          <button id="btnScanLabel" class="action-tile label-tile" type="button">
-            <span class="tile-icon">🏷️</span>
-            <div>
-              <strong>Etykieta</strong>
-              <small>Catering / OCR</small>
-            </div>
+          <button id="btnScanLabel" class="compact-tile label-tile" type="button">
+            <span class="compact-ico"><i data-icon="tag"></i></span>
+            <strong>Etykieta</strong>
           </button>
-          <button id="btnVoiceLog" class="action-tile voice-tile" type="button">
-            <span class="tile-icon">🎤</span>
-            <div>
-              <strong>Dyktuj AI</strong>
-              <small>Mowa na tekst</small>
-            </div>
-          </button>
-          <button id="btnQuickFavorites" class="action-tile" type="button">
-            <span class="tile-icon">⭐</span>
-            <div>
-              <strong>Ulubione</strong>
-              <small>Stałe produkty</small>
-            </div>
-          </button>
-          <button id="btnGallery" class="action-tile" type="button">
-            <span class="tile-icon">🖼️</span>
-            <div>
-              <strong>Plik / Tekst</strong>
-              <small>Galeria / Ctrl+V</small>
-            </div>
+          <button id="btnQuickFavorites" class="compact-tile" type="button">
+            <span class="compact-ico"><i data-icon="star"></i></span>
+            <strong>Ulubione</strong>
           </button>
         </div>
 
@@ -184,7 +159,7 @@
         <div class="section-header">
           <h2>Zjedzone posiłki <span id="mealCountBadge" class="badge">0</span></h2>
           <div class="header-right">
-            <button id="btnCopyYesterday" class="btn-secondary btn-xs" type="button" title="Skopiuj posiłki z poprzedniego dnia">📋 Z wczoraj</button>
+            <button id="btnCopyYesterday" class="btn-secondary btn-xs ico-btn-txt" type="button" title="Skopiuj posiłki z poprzedniego dnia"><i data-icon="copy" data-ico-class="ico-xs"></i> Z wczoraj</button>
             <button id="btnQuickManual" class="btn-secondary btn-xs" type="button">+ Ręcznie</button>
           </div>
         </div>
@@ -207,7 +182,7 @@
           </div>
           <div class="row-actions">
             <button id="btnNewProduct" class="btn-primary btn-sm" type="button">+ Dodaj produkt</button>
-            <button id="btnScanToProducts" class="btn-secondary btn-sm" type="button">║█║ Skanuj kod EAN</button>
+            <button id="btnScanToProducts" class="btn-secondary btn-sm ico-btn-txt" type="button"><i data-icon="barcode" data-ico-class="ico-sm"></i> Skanuj kod EAN</button>
           </div>
         </div>
 
@@ -220,9 +195,10 @@
           <div class="card-head">
             <div>
               <h2>Masa ciała (śr. 7d) vs Kalorie</h2>
-              <small class="muted">7-dniowa średnia krocząca wygładza dzienne wahania wody</small>
+              <small class="muted">Dotknij dowolny dzień na wykresie, aby podejrzeć szczegóły</small>
             </div>
             <div class="range-pills">
+              <button type="button" class="weight-range-btn" data-days="7">7d</button>
               <button type="button" class="weight-range-btn active" data-days="14">14d</button>
               <button type="button" class="weight-range-btn" data-days="30">30d</button>
             </div>
@@ -234,16 +210,35 @@
             <button id="btnHistWeightSave" class="btn-primary btn-sm" type="button">Zapisz</button>
           </div>
 
+          <div id="weightChartReadout" class="chart-readout hidden"></div>
           <div id="weightCalorieChart" class="chart-box"></div>
           <div id="weightKpiGrid" class="avg-grid"></div>
+          <div id="tdeeInsightCard" class="tdee-card"></div>
           <div id="recentWeightsList" class="weight-log-list"></div>
         </div>
 
         <div class="card">
-          <div class="card-head">
-            <h2>Ostatnie 14 dni (kcal)</h2>
-            <button id="btnExportCsv" class="btn-secondary btn-sm" type="button">Eksport CSV</button>
+          <div class="card-head history-card-head">
+            <div>
+              <h2 id="historyChartTitle">Ostatnie 14 dni (Kalorie)</h2>
+              <small class="muted">Dotknij słupek, aby zobaczyć makro i otworzyć dzień</small>
+            </div>
+            <button id="btnExportCsv" class="btn-secondary btn-xs" type="button">Eksport CSV</button>
           </div>
+
+          <div class="history-controls-row">
+            <div class="range-pills" id="histMetricPills">
+              <button type="button" class="hist-metric-btn active" data-metric="kcal">Kalorie</button>
+              <button type="button" class="hist-metric-btn" data-metric="protein">Białko</button>
+            </div>
+            <div class="range-pills" id="histRangePills">
+              <button type="button" class="hist-range-btn" data-days="7">7d</button>
+              <button type="button" class="hist-range-btn active" data-days="14">14d</button>
+              <button type="button" class="hist-range-btn" data-days="30">30d</button>
+            </div>
+          </div>
+
+          <div id="historyChartReadout" class="chart-readout hidden"></div>
           <div id="historyChart" class="chart-box"></div>
           <div id="historyAverages" class="avg-grid"></div>
         </div>
@@ -269,7 +264,7 @@
           </label>
 
           <div class="sub-panel">
-            <div class="sub-panel-title">🍽️ Dania z talerza (zdjęcia posiłków)</div>
+            <div class="sub-panel-title ico-inline"><i data-icon="utensils" data-ico-class="ico-sm"></i> Dania z talerza (zdjęcia posiłków)</div>
             <p class="muted" style="font-size:0.77rem;">
               Domyślna kolejność: najpierw <strong>Helium</strong>, a po wykorzystaniu limitu (429) lub błędzie 503 automatycznie <strong>Hydrogen</strong> (i dalej model ogólny). Możesz tu ręcznie zmienić na dowolny inny model.
             </p>
@@ -291,7 +286,7 @@
           </div>
 
           <div class="sub-panel">
-            <div class="sub-panel-title">🏷️ Pozostałe zdjęcia (etykiety/catering), opisy i „Domknij makro”</div>
+            <div class="sub-panel-title ico-inline"><i data-icon="tag" data-ico-class="ico-sm"></i> Pozostałe zdjęcia (etykiety/catering), opisy i „Domknij makro”</div>
 
             <label class="field">
               <span>Model domyślny (etykiety, tekst, Domknij makro + 3. zapas talerza)</span>
@@ -400,7 +395,7 @@
             <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
           </div>
           <div class="row-actions" style="margin-top:4px;">
-            <button id="btnCheckPwaUpdate" class="btn-secondary btn-xs" type="button">🔄 Sprawdź aktualizację PWA</button>
+            <button id="btnCheckPwaUpdate" class="btn-secondary btn-xs ico-btn-txt" type="button"><i data-icon="refresh" data-ico-class="ico-xs"></i> Sprawdź aktualizację PWA</button>
             <small id="storageInfoText" class="muted">Pamięć lokalna: obliczanie...</small>
           </div>
         </div>
@@ -410,22 +405,22 @@
     <!-- SYMMETRIC BOTTOM NAVIGATION (2 tabs | + | 2 tabs) -->
     <nav class="bottom-nav">
       <button class="nav-btn active" data-tab="today" type="button">
-        <span class="nav-ico">🏠</span>
+        <span class="nav-ico"><i data-icon="home"></i></span>
         <span>Dziś</span>
       </button>
       <button class="nav-btn" data-tab="products" type="button">
-        <span class="nav-ico">⭐</span>
+        <span class="nav-ico"><i data-icon="star"></i></span>
         <span>Produkty</span>
       </button>
-      <button id="fabCapture" class="nav-fab" type="button" aria-label="Dodaj posiłek">
-        <span>+</span>
+      <button id="fabCapture" class="nav-fab" type="button" aria-label="Szybkie dodawanie">
+        <i data-icon="plus" data-ico-class="ico-fab"></i>
       </button>
       <button class="nav-btn" data-tab="history" type="button">
-        <span class="nav-ico">📊</span>
+        <span class="nav-ico"><i data-icon="chart"></i></span>
         <span>Historia</span>
       </button>
       <button class="nav-btn" data-tab="settings" type="button">
-        <span class="nav-ico">⚙️</span>
+        <span class="nav-ico"><i data-icon="settings"></i></span>
         <span>Ustawienia</span>
       </button>
     </nav>
@@ -446,8 +441,8 @@
         <!-- Step 1: Input -->
         <div id="stepInput" class="modal-step">
           <div class="mode-switch" role="tablist">
-            <button type="button" id="modeBtnMeal" class="mode-btn active" data-mode="meal">🍽️ Posiłek / Opis</button>
-            <button type="button" id="modeBtnLabel" class="mode-btn" data-mode="label">🏷️ Etykieta / Catering</button>
+            <button type="button" id="modeBtnMeal" class="mode-btn active ico-btn-txt" data-mode="meal"><i data-icon="utensils" data-ico-class="ico-xs"></i> Posiłek / Opis</button>
+            <button type="button" id="modeBtnLabel" class="mode-btn ico-btn-txt" data-mode="label"><i data-icon="tag" data-ico-class="ico-xs"></i> Etykieta / Catering</button>
           </div>
           <div id="activeModelHint" class="active-model-hint">Model: gemini-3.5-flash-lite</div>
 
@@ -457,14 +452,14 @@
           </div>
 
           <div class="capture-row">
-            <button id="modalCameraBtn" class="btn-secondary" type="button">📷 Aparat</button>
-            <button id="modalGalleryBtn" class="btn-secondary" type="button">🖼️ Plik / Galeria</button>
+            <button id="modalCameraBtn" class="btn-secondary ico-btn-txt" type="button"><i data-icon="camera" data-ico-class="ico-sm"></i> Aparat</button>
+            <button id="modalGalleryBtn" class="btn-secondary ico-btn-txt" type="button"><i data-icon="image" data-ico-class="ico-sm"></i> Plik / Galeria</button>
           </div>
 
           <div class="field">
             <div class="field-header-row">
               <span id="aiNoteLabel">Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu)</span>
-              <button id="btnVoiceNote" class="btn-mic" type="button" title="Dyktuj opis po polsku">🎤 Dyktuj</button>
+              <button id="btnVoiceNote" class="btn-mic ico-btn-txt" type="button" title="Dyktuj opis po polsku"><i data-icon="mic" data-ico-class="ico-xs"></i> Dyktuj</button>
             </div>
             <div id="voiceLiveStatus" class="voice-status hidden">
               <span class="voice-dot"></span>
@@ -473,11 +468,11 @@
             <textarea id="aiNoteInput" rows="3" placeholder="Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo podyktuj głosowo..."></textarea>
           </div>
 
-          <button id="btnRunAi" class="btn-primary btn-full" type="button">
-            ✨ Analizuj z Gemini AI
+          <button id="btnRunAi" class="btn-primary btn-full ico-btn-txt" type="button">
+            <i data-icon="sparkles" data-ico-class="ico-sm"></i> Analizuj z Gemini AI
           </button>
-          <button id="btnManualSkip" class="btn-secondary btn-full" type="button">
-            ✍️ Wpisz makro ręcznie (bez AI)
+          <button id="btnManualSkip" class="btn-secondary btn-full ico-btn-txt" type="button">
+            <i data-icon="edit" data-ico-class="ico-sm"></i> Wpisz makro ręcznie (bez AI)
           </button>
         </div>
 
@@ -548,13 +543,13 @@
           </div>
 
           <div id="refineBox" class="refine-box">
-            <button id="btnVoiceRefine" class="icon-btn mic-icon-btn" type="button" title="Podyktuj korektę głosowo">🎤</button>
+            <button id="btnVoiceRefine" class="icon-btn mic-icon-btn" type="button" title="Podyktuj korektę głosowo"><i data-icon="mic" data-ico-class="ico-sm"></i></button>
             <input type="text" id="refineInput" placeholder="Popraw wynik AI, np. 'to był skyr, bez oliwy'..." />
             <button id="btnRefineAi" class="btn-secondary btn-sm" type="button">Przelicz</button>
           </div>
 
           <div class="review-extra-row">
-            <button id="btnSaveMealAsFavorite" class="btn-secondary btn-xs" type="button">⭐ Zapisz też jako stały produkt</button>
+            <button id="btnSaveMealAsFavorite" class="btn-secondary btn-xs ico-btn-txt" type="button"><i data-icon="star" data-ico-class="ico-xs"></i> Zapisz też jako stały produkt</button>
           </div>
 
           <div class="modal-footer-actions">
@@ -583,7 +578,7 @@
             <video id="barcodeVideo" class="scanner-video" playsinline muted></video>
             <div id="barcodeFallbackReader" class="scanner-fallback hidden"></div>
             <div class="scanner-guide"></div>
-            <button id="btnBarcodeTorch" class="torch-btn hidden" type="button" title="Latarka">🔦 Latarka</button>
+            <button id="btnBarcodeTorch" class="torch-btn hidden ico-btn-txt" type="button" title="Latarka"><i data-icon="flashlight" data-ico-class="ico-xs"></i> Latarka</button>
           </div>
           <p id="barcodeStatusText" class="muted" style="text-align:center;">Uruchamianie aparatu...</p>
 
@@ -608,8 +603,8 @@
             <p><strong id="barcodeNotFoundCode">Kod EAN</strong> nie figuruje w bazie Open Food Facts.</p>
             <p class="muted">Możesz zeskanować etykietę z AI albo dodać produkt raz do swoich Ulubionych (kolejne skany rozpoznają go lokalnie).</p>
             <div class="not-found-actions">
-              <button id="btnNotFoundAddFav" class="btn-primary btn-full" type="button">⭐ Dodaj produkt do Ulubionych z tym EAN</button>
-              <button id="btnNotFoundScanLabel" class="btn-secondary btn-full" type="button">🏷️ Zeskanuj etykietę przez AI</button>
+              <button id="btnNotFoundAddFav" class="btn-primary btn-full ico-btn-txt" type="button"><i data-icon="star" data-ico-class="ico-sm"></i> Dodaj produkt do Ulubionych z tym EAN</button>
+              <button id="btnNotFoundScanLabel" class="btn-secondary btn-full ico-btn-txt" type="button"><i data-icon="tag" data-ico-class="ico-sm"></i> Zeskanuj etykietę przez AI</button>
               <button id="btnNotFoundRescan" class="btn-ghost btn-full" type="button">Skanuj ponownie</button>
             </div>
           </div>
@@ -725,8 +720,8 @@
         </div>
 
         <div class="mode-switch" role="tablist">
-          <button type="button" id="pfUnitG" class="mode-btn active">⚖️ Makro na 100 g</button>
-          <button type="button" id="pfUnitPiece" class="mode-btn">🍞 Makro na 1 szt. / porcję</button>
+          <button type="button" id="pfUnitG" class="mode-btn active ico-btn-txt"><i data-icon="scale" data-ico-class="ico-xs"></i> Makro na 100 g</button>
+          <button type="button" id="pfUnitPiece" class="mode-btn ico-btn-txt"><i data-icon="package" data-ico-class="ico-xs"></i> Makro na 1 szt. / porcję</button>
         </div>
 
         <div id="pfPieceFields" class="grid-2 hidden">
@@ -775,7 +770,7 @@
     <div class="modal-backdrop" id="macroCloserBackdrop"></div>
     <div class="modal-sheet">
       <div class="modal-header">
-        <h3>🎯 Asystent „Domknij makro”</h3>
+        <h3 class="ico-inline"><i data-icon="target" data-ico-class="ico-sm"></i> Asystent „Domknij makro”</h3>
         <button id="macroCloserCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
       </div>
       <div class="modal-body">
@@ -790,24 +785,31 @@
         </div>
 
         <div id="macroFilterChips" class="portion-chips">
-          <button type="button" class="chip" data-tag="przygotowanie do 5 minut bez gotowania">⚡ Do 5 min</button>
-          <button type="button" class="chip" data-tag="na słodko">🍓 Na słodko</button>
-          <button type="button" class="chip" data-tag="na wytrawnie">🥪 Wytrawne</button>
-          <button type="button" class="chip" data-tag="maksymalnie dużo białka i mało tłuszczu">💪 Max białka</button>
+          <button type="button" class="chip ico-btn-txt" data-tag="przygotowanie do 5 minut bez gotowania"><i data-icon="zap" data-ico-class="ico-xs"></i> Do 5 min</button>
+          <button type="button" class="chip ico-btn-txt" data-tag="na słodko"><i data-icon="apple" data-ico-class="ico-xs"></i> Na słodko</button>
+          <button type="button" class="chip ico-btn-txt" data-tag="na wytrawnie"><i data-icon="utensils" data-ico-class="ico-xs"></i> Wytrawne</button>
+          <button type="button" class="chip ico-btn-txt" data-tag="maksymalnie dużo białka i mało tłuszczu"><i data-icon="flame" data-ico-class="ico-xs"></i> Max białka</button>
         </div>
 
         <div class="refine-box">
           <input type="text" id="macroPrefsInput" placeholder="Opcjonalnie: np. 'mam kanapkę z Żabki, twaróg i skyr'..." />
         </div>
 
+        <div id="macroFavSection" class="fav-chips-section hidden">
+          <small class="muted">Kliknij ulubione produkty jako bazę posiłku:</small>
+          <div id="macroFavChips" class="portion-chips"></div>
+        </div>
+
         <label class="checkbox-field" style="font-size:0.81rem;">
           <input type="checkbox" id="mcUseSearchCheck" />
-          <span>🌐 Sprawdź w Google kaloryczność produktów markowych / ze sklepu</span>
+          <span class="ico-inline"><i data-icon="globe" data-ico-class="ico-xs"></i> Sprawdź w Google kaloryczność produktów markowych / ze sklepu</span>
         </label>
 
-        <button id="btnRunMacroCloser" class="btn-primary btn-full" type="button">
-          ✨ Zaproponuj 3 szybkie posiłki
+        <button id="btnRunMacroCloser" class="btn-primary btn-full ico-btn-txt" type="button">
+          <i data-icon="sparkles" data-ico-class="ico-sm"></i> Zaproponuj 3 szybkie posiłki
         </button>
+
+        <div id="macroCacheBanner" class="cache-banner hidden"></div>
 
         <div id="macroCloserLoading" class="loader-box hidden">
           <div class="spinner"></div>
@@ -827,7 +829,7 @@
     <div class="modal-backdrop" id="weightModalBackdrop"></div>
     <div class="modal-sheet">
       <div class="modal-header">
-        <h3>⚖️ Pomiar masy ciała</h3>
+        <h3 class="ico-inline"><i data-icon="scale" data-ico-class="ico-sm"></i> Pomiar masy ciała</h3>
         <button id="weightModalCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
       </div>
       <div class="modal-body">
@@ -858,8 +860,57 @@
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <!-- MODAL 7: FAB SPEED-DIAL ACTION SHEET -->
+  <div id="fabSpeedDial" class="modal speed-dial-modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="fabSpeedBackdrop"></div>
+    <div class="speed-dial-sheet">
+      <div class="speed-dial-head">
+        <h3>Szybkie dodawanie</h3>
+        <button id="fabSpeedCloseBtn" class="icon-btn" type="button" aria-label="Zamknij">&times;</button>
+      </div>
+      <div class="speed-dial-grid">
+        <button id="sdCamera" class="sd-item primary-tile" type="button">
+          <span class="sd-ico"><i data-icon="camera"></i></span>
+          <div><strong>Zdjęcie talerza</strong><small>Helium → Hydrogen</small></div>
+        </button>
+        <button id="sdBarcode" class="sd-item barcode-tile" type="button">
+          <span class="sd-ico"><i data-icon="barcode"></i></span>
+          <div><strong>Skanuj EAN</strong><small>Open Food Facts (0 AI)</small></div>
+        </button>
+        <button id="sdLabel" class="sd-item label-tile" type="button">
+          <span class="sd-ico"><i data-icon="tag"></i></span>
+          <div><strong>Etykieta / Catering</strong><small>OCR 3.5 Flash-Lite</small></div>
+        </button>
+        <button id="sdVoice" class="sd-item voice-tile" type="button">
+          <span class="sd-ico"><i data-icon="mic"></i></span>
+          <div><strong>Dyktuj głosowo</strong><small>Mowa na tekst AI</small></div>
+        </button>
+        <button id="sdGallery" class="sd-item" type="button">
+          <span class="sd-ico"><i data-icon="image"></i></span>
+          <div><strong>Plik / Tekst</strong><small>Galeria lub Ctrl+V</small></div>
+        </button>
+        <button id="sdManual" class="sd-item" type="button">
+          <span class="sd-ico"><i data-icon="edit"></i></span>
+          <div><strong>Wpis ręczny</strong><small>Własne makro bez AI</small></div>
+        </button>
+        <button id="sdWeight" class="sd-item weight-pill" type="button">
+          <span class="sd-ico"><i data-icon="scale"></i></span>
+          <div><strong>Zapisz wagę</strong><small>Trend 7-dniowy + TDEE</small></div>
+        </button>
+        <button id="sdMacroCloser" class="sd-item macro-pill" type="button">
+          <span class="sd-ico"><i data-icon="target"></i></span>
+          <div><strong>Domknij makro</strong><small>3 szybkie posiłki AI</small></div>
+        </button>
+      </div>
+    </div>
+  </div>
 
+  <div id="toast" class="toast hidden" role="status" aria-live="polite">
+    <span id="toastMessage"></span>
+    <button id="toastActionBtn" class="toast-action-btn hidden" type="button"></button>
+  </div>
+
+  <script src="./js/icons.js"></script>
   <script src="./js/db.js"></script>
   <script src="./js/image.js"></script>
   <script src="./js/gemini.js"></script>

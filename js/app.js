@@ -2,13 +2,17 @@
   "use strict";
 
   const MEAL_SLOTS = ["Śniadanie", "II Śniadanie", "Obiad", "Kolacja", "Przekąska"];
-  const SLOT_ICONS = {
-    "Śniadanie": "🌅",
-    "II Śniadanie": "🥪",
-    "Obiad": "🍽️",
-    "Kolacja": "🌙",
-    "Przekąska": "🍎",
+  const SLOT_ICON_NAMES = {
+    "Śniadanie": "sunrise",
+    "II Śniadanie": "sun",
+    "Obiad": "utensils",
+    "Kolacja": "moon",
+    "Przekąska": "apple",
   };
+
+  function ico(name, cls = "") {
+    return window.CaloIcons ? window.CaloIcons.svg(name, cls) : "";
+  }
 
   const state = {
     currentDate: CaloDB.getLocalTodayIso(),
@@ -51,6 +55,15 @@
     savingBarcode: false,
     swWaitingWorker: null,
     swRegistration: null,
+
+    // Pakiet 1 & 3 state
+    ringMode: "remaining", // "remaining" | "consumed"
+    historyDays: 14,
+    historyMetric: "kcal", // "kcal" | "protein"
+    selectedHistoryDate: null,
+    lastHistoryData: null,
+    overlayStack: [],
+    suppressNextPopstate: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -77,12 +90,76 @@
       .replace(/"/g, "&quot;");
   }
 
-  function showToast(msg) {
+  function showToast(msg, opts = null) {
     const t = $("toast");
-    t.textContent = msg;
+    const msgEl = $("toastMessage");
+    const btn = $("toastActionBtn");
+    msgEl.textContent = msg;
+
+    if (opts && opts.actionLabel && typeof opts.onAction === "function") {
+      btn.textContent = opts.actionLabel;
+      btn.classList.remove("hidden");
+      btn.onclick = async () => {
+        clearTimeout(showToast._timer);
+        t.classList.add("hidden");
+        try {
+          await opts.onAction();
+        } catch (err) {
+          console.error(err);
+        }
+      };
+    } else {
+      btn.classList.add("hidden");
+      btn.onclick = null;
+    }
+
     t.classList.remove("hidden");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => t.classList.add("hidden"), 3400);
+    const ms = (opts && Number(opts.durationMs)) || (opts && opts.actionLabel ? 5500 : 3400);
+    showToast._timer = setTimeout(() => t.classList.add("hidden"), ms);
+  }
+
+  // ---------- ANDROID BACK / HISTORY API OVERLAY STACK ----------
+  function pushOverlay(id, closeFn) {
+    if (state.overlayStack.some((item) => item.id === id)) return;
+    state.overlayStack.push({ id, closeFn });
+    try {
+      window.history.pushState({ calovisionOverlay: id, depth: state.overlayStack.length }, "");
+    } catch {}
+  }
+
+  function popOverlay(id) {
+    const idx = state.overlayStack.findIndex((item) => item.id === id);
+    if (idx === -1) return;
+    state.overlayStack.splice(idx, 1);
+    if (window.history.state && window.history.state.calovisionOverlay === id) {
+      state.suppressNextPopstate = true;
+      window.history.back();
+    }
+  }
+
+  window.addEventListener("popstate", () => {
+    if (state.suppressNextPopstate) {
+      state.suppressNextPopstate = false;
+      return;
+    }
+    if (state.overlayStack.length > 0) {
+      const top = state.overlayStack.pop();
+      if (top && typeof top.closeFn === "function") {
+        top.closeFn(true);
+      }
+    }
+  });
+
+  // ---------- FAB SPEED-DIAL SHEET ----------
+  function openFabSpeedDial() {
+    $("fabSpeedDial").classList.remove("hidden");
+    pushOverlay("fabSpeedDial", (fromPop) => closeFabSpeedDial(fromPop));
+  }
+
+  function closeFabSpeedDial(fromPopstate = false) {
+    $("fabSpeedDial").classList.add("hidden");
+    if (!fromPopstate) popOverlay("fabSpeedDial");
   }
 
   function showModalError(msg) {
@@ -179,11 +256,13 @@
     $("lightboxImg").src = src;
     $("lightboxCaption").textContent = caption || "";
     $("photoLightbox").classList.remove("hidden");
+    pushOverlay("photoLightbox", (fromPop) => closeLightbox(fromPop));
   }
 
-  function closeLightbox() {
+  function closeLightbox(fromPopstate = false) {
     $("photoLightbox").classList.add("hidden");
     $("lightboxImg").src = "";
+    if (!fromPopstate) popOverlay("photoLightbox");
   }
 
   // ---------- DATA LOADING ----------
@@ -268,7 +347,8 @@
   }
 
   async function loadHistory() {
-    const data = await CaloDB.getHistoryStats(14);
+    const data = await CaloDB.getHistoryStats(state.historyDays);
+    state.lastHistoryData = data;
     renderHistoryChart(data.timeline);
     renderRecentMeals(data.recent_meals);
     if (window.CaloPro && typeof window.CaloPro.onHistoryOpened === "function") {
@@ -320,9 +400,17 @@
     ring.style.strokeDashoffset = (circumference * (1 - ratio)).toFixed(1);
     ring.classList.toggle("over", diffKcal < 0);
 
-    $("kcalRemainingValue").textContent = Math.abs(diffKcal);
-    $("kcalRemainingLabel").textContent = diffKcal >= 0 ? "kcal zostało" : "kcal ponad cel";
-    $("kcalConsumedText").textContent = `${Math.round(t.kcal)} / ${targetKcal} kcal`;
+    const pct = Math.round((t.kcal / targetKcal) * 100);
+    if (state.ringMode === "consumed") {
+      $("kcalRemainingValue").textContent = Math.round(t.kcal);
+      $("kcalRemainingLabel").textContent = `zjedzono (${pct}%)`;
+      $("kcalConsumedText").textContent =
+        diffKcal >= 0 ? `Zostało: ${diffKcal} kcal` : `Ponad cel: +${Math.abs(diffKcal)} kcal`;
+    } else {
+      $("kcalRemainingValue").textContent = Math.abs(diffKcal);
+      $("kcalRemainingLabel").textContent = diffKcal >= 0 ? "kcal zostało" : "kcal ponad cel";
+      $("kcalConsumedText").textContent = `${Math.round(t.kcal)} / ${targetKcal} kcal (${pct}%)`;
+    }
 
     updateMacroBar("protein", t.protein_g, g.daily_protein_g);
     updateMacroBar("fat", t.fat_g, g.daily_fat_g);
@@ -346,7 +434,7 @@
     card.className = "meal-card";
     const thumbHtml = m.photo_data_url
       ? `<img class="meal-thumb" src="${m.photo_data_url}" alt="${escapeHtml(m.meal_name)}" loading="lazy" />`
-      : `<div class="meal-thumb-placeholder">🍽️</div>`;
+      : `<div class="meal-thumb-placeholder">${ico("utensils")}</div>`;
 
     const noteLine =
       m.notes || (Array.isArray(m.ingredients) && m.ingredients.length ? m.ingredients.map((i) => i.name).join(", ") : "");
@@ -397,7 +485,7 @@
       container.innerHTML = `
         <div class="empty-state">
           Brak zapisanych posiłków na ten dzień.<br/>
-          Użyj <strong>Zrób zdjęcie</strong>, <strong>Skanuj EAN</strong>, <strong>Dyktuj AI</strong> albo <strong>⭐ Ulubione</strong>.
+          Użyj przycisków powyżej lub dolnego <strong>+</strong> (Zdjęcie, Skanuj EAN, Etykieta, Głos, Ulubione).
         </div>`;
       return;
     }
@@ -422,7 +510,7 @@
       header.className = "slot-group-header";
       header.innerHTML = `
         <div class="slot-group-title">
-          <span>${SLOT_ICONS[slotName] || "🍽️"}</span>
+          <span class="slot-ico">${ico(SLOT_ICON_NAMES[slotName] || "utensils", "ico-sm")}</span>
           <span>${escapeHtml(slotName)}</span>
         </div>
         <div class="slot-group-right">
@@ -468,7 +556,7 @@
       container.innerHTML = `
         <div class="empty-state">
           Brak zapisanych stałych produktów.<br/>
-          Kliknij <strong>+ Dodaj produkt</strong> albo <strong>║█║ Skanuj kod EAN</strong>, żeby dodać swoje ulubione produkty i logować je w 2 kliknięcia bez AI.
+          Kliknij <strong>+ Dodaj produkt</strong> albo <strong>Skanuj kod EAN</strong>, żeby dodać swoje ulubione produkty i logować je w 2 kliknięcia bez AI.
         </div>`;
       return;
     }
@@ -517,10 +605,19 @@
       card.querySelector('[data-act="quick-add"]').onclick = () => openQuickProductModal(p);
       card.querySelector('[data-act="edit"]').onclick = () => openProductFormModal(p);
       card.querySelector('[data-act="delete"]').onclick = async () => {
-        if (!confirm(`Usunąć „${p.name}” ze stałych produktów?`)) return;
+        const snapshot = { ...p };
+        delete snapshot.id;
         await CaloDB.deleteProduct(p.id);
-        showToast("Usunięto produkt");
         await loadProducts();
+        showToast(`Usunięto „${p.name}”`, {
+          actionLabel: "Cofnij",
+          durationMs: 5500,
+          onAction: async () => {
+            await CaloDB.addProduct(snapshot);
+            await loadProducts();
+            showToast(`Przywrócono „${snapshot.name}”`);
+          },
+        });
       };
       container.appendChild(card);
     });
@@ -567,6 +664,7 @@
 
     updateQuickProdLiveMacros();
     $("quickProductModal").classList.remove("hidden");
+    pushOverlay("quickProductModal", (fromPop) => closeQuickProductModal(fromPop));
   }
 
   function updateQuickProdLiveMacros() {
@@ -579,9 +677,10 @@
     $("qpCalcC").textContent = `${calc.carbs_g} g`;
   }
 
-  function closeQuickProductModal() {
+  function closeQuickProductModal(fromPopstate = false) {
     $("quickProductModal").classList.add("hidden");
     state.quickProduct = null;
+    if (!fromPopstate) popOverlay("quickProductModal");
   }
 
   async function confirmQuickProductAdd() {
@@ -668,13 +767,15 @@
     $("pfCarbs").value = src.carbs_g ?? "";
 
     $("productFormModal").classList.remove("hidden");
+    pushOverlay("productFormModal", (fromPop) => closeProductFormModal(fromPop));
     setTimeout(() => $("pfName").focus(), 40);
   }
 
-  function closeProductFormModal() {
+  function closeProductFormModal(fromPopstate = false) {
     $("productFormModal").classList.add("hidden");
     state.editingProductId = null;
     showProdFormError("");
+    if (!fromPopstate) popOverlay("productFormModal");
   }
 
   async function handleSaveProductForm() {
@@ -739,6 +840,7 @@
 
     showBarcodeStep("barcodeStepScan");
     $("barcodeModal").classList.remove("hidden");
+    pushOverlay("barcodeModal", (fromPop) => closeBarcodeModal(fromPop));
     await startScannerInsideModal();
   }
 
@@ -766,10 +868,11 @@
     }
   }
 
-  async function closeBarcodeModal() {
+  async function closeBarcodeModal(fromPopstate = false) {
     await CaloBarcode.stopCameraScanner();
     $("barcodeModal").classList.add("hidden");
     showBarcodeError("");
+    if (!fromPopstate) popOverlay("barcodeModal");
   }
 
   async function handleBarcodeLookup(rawCode) {
@@ -815,8 +918,8 @@
   function renderBarcodeFound(prod) {
     const isLocal = prod.source === "local";
     $("barcodeSourceBadge").textContent = isLocal
-      ? "⭐ Z Twoich Ulubionych (offline)"
-      : "🌐 Open Food Facts (0 AI)";
+      ? "Z Twoich Ulubionych (offline)"
+      : "Open Food Facts (0 AI)";
     $("barcodeFoundName").textContent = prod.name;
     $("barcodeFoundSub").textContent = [prod.brand, prod.quantity_label, `EAN: ${prod.barcode}`]
       .filter(Boolean)
@@ -986,7 +1089,7 @@
   function resetVoiceUi() {
     state.voiceTarget = null;
     $("btnVoiceNote").classList.remove("recording");
-    $("btnVoiceNote").textContent = "🎤 Dyktuj";
+    $("btnVoiceNote").innerHTML = `${ico("mic", "ico-xs")} Dyktuj`;
     $("btnVoiceRefine").classList.remove("recording");
     $("voiceLiveStatus").classList.add("hidden");
   }
@@ -1015,7 +1118,7 @@
       onStart: () => {
         if (isNote) {
           $("btnVoiceNote").classList.add("recording");
-          $("btnVoiceNote").textContent = "⏹ Stop";
+          $("btnVoiceNote").innerHTML = `${ico("stop", "ico-xs")} Stop`;
           $("voiceLiveStatus").classList.remove("hidden");
           $("voiceLiveText").textContent = "Słucham po polsku... mów teraz";
         } else {
@@ -1048,51 +1151,128 @@
   }
 
   // ---------- HISTORY & SETTINGS RENDERERS ----------
+  function renderHistoryReadout(dayObj) {
+    const box = $("historyChartReadout");
+    if (!box) return;
+    if (!dayObj) {
+      box.classList.add("hidden");
+      return;
+    }
+    const dayFmt = `${dayObj.meal_date.slice(8, 10)}.${dayObj.meal_date.slice(5, 7)}`;
+    box.innerHTML = `
+      <div class="readout-main">
+        <span class="readout-date">${dayFmt}</span>
+        <span><strong style="color:var(--primary)">${Math.round(dayObj.kcal)} kcal</strong></span>
+        <span>B: <strong style="color:var(--protein)">${round1(dayObj.protein_g)}g</strong></span>
+        <span>T: <strong style="color:var(--fat)">${round1(dayObj.fat_g)}g</strong></span>
+        <span>W: <strong style="color:var(--carbs)">${round1(dayObj.carbs_g)}g</strong></span>
+      </div>
+      <button type="button" class="btn-secondary btn-xs readout-jump-btn">Otwórz dzień</button>
+    `;
+    box.querySelector(".readout-jump-btn").onclick = async () => {
+      switchTab("today");
+      await loadDay(dayObj.meal_date);
+    };
+    box.classList.remove("hidden");
+  }
+
   function renderHistoryChart(timeline) {
     const box = $("historyChart");
-    const goal = Math.max(1, Number(state.settings.daily_kcal) || 2200);
-    const maxVal = Math.max(goal * 1.15, ...timeline.map((d) => d.kcal || 0), 500);
+    const isProtein = state.historyMetric === "protein";
+
+    // Sync active toggle pills and title
+    document.querySelectorAll(".hist-metric-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.metric === state.historyMetric);
+    });
+    document.querySelectorAll(".hist-range-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.days) === state.historyDays);
+    });
+    $("historyChartTitle").textContent = `Ostatnie ${state.historyDays} dni (${isProtein ? "Białko" : "Kalorie"})`;
+
+    const validSel = timeline.some((d) => d.meal_date === state.selectedHistoryDate);
+    if (!validSel) {
+      const lastWithData = [...timeline].reverse().find((d) => d.kcal > 0) || timeline[timeline.length - 1];
+      state.selectedHistoryDate = lastWithData ? lastWithData.meal_date : null;
+    }
+    const activeIdx = Math.max(
+      0,
+      timeline.findIndex((d) => d.meal_date === state.selectedHistoryDate)
+    );
+    renderHistoryReadout(timeline[activeIdx]);
+
+    const goal = isProtein
+      ? Math.max(1, Number(state.settings.daily_protein_g) || 180)
+      : Math.max(1, Number(state.settings.daily_kcal) || 2200);
+    const getVal = (d) => (isProtein ? Number(d.protein_g) || 0 : Number(d.kcal) || 0);
+    const maxVal = Math.max(goal * 1.15, ...timeline.map(getVal), isProtein ? 60 : 500);
 
     const w = 640;
-    const h = 190;
+    const h = 196;
     const padL = 12;
     const padR = 12;
-    const padT = 18;
+    const padT = 20;
     const padB = 28;
     const chartH = h - padT - padB;
-    const barGap = 8;
-    const barW = (w - padL - padR - barGap * (timeline.length - 1)) / timeline.length;
+    const n = timeline.length;
+    const barGap = n > 20 ? 4 : 8;
+    const barW = (w - padL - padR - barGap * (n - 1)) / n;
     const goalY = padT + chartH * (1 - goal / maxVal);
+    const labelEvery = n > 18 ? 4 : n > 10 ? 2 : 1;
 
     let barsSvg = "";
     timeline.forEach((d, idx) => {
-      const val = d.kcal || 0;
+      const val = getVal(d);
       const bh = (val / maxVal) * chartH;
       const x = padL + idx * (barW + barGap);
       const y = padT + chartH - bh;
-      const color = val === 0 ? "#242e42" : val > goal * 1.06 ? "#ef4444" : "#22c55e";
+      const isSel = idx === activeIdx;
+
+      let color;
+      if (val === 0) {
+        color = "#242e42";
+      } else if (isProtein) {
+        color = val >= goal * 0.9 ? "#38bdf8" : "#64748b";
+      } else {
+        color = val > goal * 1.06 ? "#ef4444" : "#22c55e";
+      }
+
       const dayLabel = `${d.meal_date.slice(8, 10)}.${d.meal_date.slice(5, 7)}`;
+      const showLabel = idx === 0 || idx === n - 1 || idx % labelEvery === 0 || isSel;
+      const rx = n > 20 ? 3 : 5;
 
       barsSvg += `
         <g>
+          ${isSel ? `<rect x="${(x - 2).toFixed(1)}" y="${padT}" width="${(barW + 4).toFixed(1)}" height="${chartH}" rx="6" fill="rgba(255,255,255,0.06)" />` : ""}
           <rect x="${x.toFixed(1)}" y="${Math.max(padT, y).toFixed(1)}" width="${barW.toFixed(1)}"
-                height="${Math.max(3, bh).toFixed(1)}" rx="5" fill="${color}">
-            <title>${d.meal_date}: ${Math.round(val)} kcal (B:${d.protein_g}g T:${d.fat_g}g W:${d.carbs_g}g)</title>
-          </rect>
-          <text x="${(x + barW / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle"
-                fill="#94a3b8" font-size="10">${dayLabel}</text>
+                height="${Math.max(3, bh).toFixed(1)}" rx="${rx}" fill="${color}"
+                stroke="${isSel ? "#f8fafc" : "none"}" stroke-width="${isSel ? 1.8 : 0}" />
+          ${showLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="${isSel ? "#f8fafc" : "#94a3b8"}" font-weight="${isSel ? "700" : "400"}" font-size="9.5">${dayLabel}</text>` : ""}
+          <rect class="chart-hit" data-hidx="${idx}" x="${(x - barGap / 2).toFixed(1)}" y="${padT}" width="${(barW + barGap).toFixed(1)}" height="${chartH + padB}" fill="transparent" />
         </g>`;
     });
 
+    const goalColor = isProtein ? "#38bdf8" : "#06b6d4";
+    const goalUnit = isProtein ? "g" : "kcal";
+
     box.innerHTML = `
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%;min-width:460px;height:auto;display:block;">
+      <svg viewBox="0 0 ${w} ${h}" class="interactive-svg">
         <line x1="${padL}" y1="${goalY.toFixed(1)}" x2="${w - padR}" y2="${goalY.toFixed(1)}"
-              stroke="#06b6d4" stroke-width="1.5" stroke-dasharray="5 5" />
-        <text x="${w - padR}" y="${(goalY - 5).toFixed(1)}" text-anchor="end" fill="#06b6d4" font-size="10">
-          Cel: ${goal} kcal
+              stroke="${goalColor}" stroke-width="1.5" stroke-dasharray="5 5" />
+        <text x="${w - padR}" y="${(goalY - 5).toFixed(1)}" text-anchor="end" fill="${goalColor}" font-size="10">
+          Cel: ${goal} ${goalUnit}
         </text>
         ${barsSvg}
       </svg>`;
+
+    box.querySelectorAll(".chart-hit").forEach((rect) => {
+      rect.addEventListener("click", () => {
+        const idx = Number(rect.dataset.hidx);
+        if (timeline[idx]) {
+          state.selectedHistoryDate = timeline[idx].meal_date;
+          renderHistoryChart(timeline);
+        }
+      });
+    });
 
     const activeDays = timeline.filter((d) => d.kcal > 0);
     const count = Math.max(1, activeDays.length);
@@ -1102,7 +1282,7 @@
     const avgC = round1(activeDays.reduce((s, d) => s + d.carbs_g, 0) / count);
 
     $("historyAverages").innerHTML = `
-      <div class="avg-tile"><strong>${avgKcal}</strong><small>Śr. kcal</small></div>
+      <div class="avg-tile"><strong>${avgKcal}</strong><small>Śr. kcal (${state.historyDays}d)</small></div>
       <div class="avg-tile"><strong style="color:var(--protein)">${avgP} g</strong><small>Śr. białko</small></div>
       <div class="avg-tile"><strong style="color:var(--fat)">${avgF} g</strong><small>Śr. tłuszcz</small></div>
       <div class="avg-tile"><strong style="color:var(--carbs)">${avgC} g</strong><small>Śr. węgle</small></div>
@@ -1175,11 +1355,11 @@
     const plan = resolveModelPlan(state.captureMode, hasPhoto);
     const chain = plan.queue.join(" → ");
     if (plan.isPlatePhoto) {
-      el.textContent = `🍽️ Danie z talerza: ${chain}`;
+      el.innerHTML = `${ico("utensils", "ico-xs")} Danie z talerza: ${escapeHtml(chain)}`;
     } else if (state.captureMode === "label") {
-      el.textContent = `🏷️ Etykieta / Catering: ${chain}`;
+      el.innerHTML = `${ico("tag", "ico-xs")} Etykieta / Catering: ${escapeHtml(chain)}`;
     } else {
-      el.textContent = `✍️ Opis tekstowy (bez zdjęcia talerza): ${chain}`;
+      el.innerHTML = `${ico("edit", "ico-xs")} Opis tekstowy (bez zdjęcia talerza): ${escapeHtml(chain)}`;
     }
   }
 
@@ -1271,12 +1451,12 @@
       $("aiNoteLabel").textContent = "Opcjonalnie: zjedzona porcja (np. połowa opakowania, 150 g)";
       $("aiNoteInput").placeholder =
         "Zostaw puste dla całego pudełka/opakowania albo wpisz/podyktuj np. 'zjadłem 150 g'";
-      $("btnRunAi").textContent = "🏷️ Odczytaj etykietę z Gemini AI";
+      $("btnRunAi").innerHTML = `${ico("tag", "ico-sm")} Odczytaj etykietę z Gemini AI`;
     } else {
       $("aiNoteLabel").textContent = "Opis lub podpowiedź dla AI (opcjonalnie przy zdjęciu)";
       $("aiNoteInput").placeholder =
         "Np. 200 g twarogu chudego + 2 kromki tostowego pełnoziarnistego + łyżka dżemu, albo podyktuj głosowo...";
-      $("btnRunAi").textContent = "✨ Analizuj z Gemini AI";
+      $("btnRunAi").innerHTML = `${ico("sparkles", "ico-sm")} Analizuj z Gemini AI`;
     }
     updateActiveModelHint();
   }
@@ -1315,6 +1495,7 @@
 
     showModalStep("stepInput");
     $("mealModal").classList.remove("hidden");
+    pushOverlay("mealModal", (fromPop) => closeModal(fromPop));
 
     if (autoVoice) {
       toggleVoiceDictation("note");
@@ -1345,6 +1526,7 @@
     populateReviewFromAnalysis(state.baseAnalysis, preferredSlot || guessDefaultSlot());
     showModalStep("stepReview");
     $("mealModal").classList.remove("hidden");
+    pushOverlay("mealModal", (fromPop) => closeModal(fromPop));
     setTimeout(() => $("mealNameInput").focus(), 50);
   }
 
@@ -1363,14 +1545,16 @@
     populateReviewFromAnalysis(state.baseAnalysis, meal.slot);
     showModalStep("stepReview");
     $("mealModal").classList.remove("hidden");
+    pushOverlay("mealModal", (fromPop) => closeModal(fromPop));
   }
 
-  function closeModal() {
+  function closeModal(fromPopstate = false) {
     CaloVoice.stop();
     resetVoiceUi();
     $("mealModal").classList.add("hidden");
     showModalError("");
     showRetryInfo("");
+    if (!fromPopstate) popOverlay("mealModal");
   }
 
   async function handleImageSelected(file) {
@@ -1749,10 +1933,23 @@
   }
 
   async function handleDeleteMeal(mealId) {
-    if (!confirm("Usunąć ten posiłek?")) return;
+    const existing = await CaloDB.getMeal(mealId);
+    if (!existing) return;
+    const snapshot = { ...existing };
+    delete snapshot.id;
+
     await CaloDB.deleteMeal(mealId);
-    showToast("Usunięto posiłek");
     await loadDay(state.currentDate);
+
+    showToast(`Usunięto „${existing.meal_name}”`, {
+      actionLabel: "Cofnij",
+      durationMs: 5500,
+      onAction: async () => {
+        await CaloDB.addMeal(snapshot);
+        await loadDay(state.currentDate);
+        showToast(`Przywrócono „${snapshot.meal_name}”`);
+      },
+    });
   }
 
   async function handleCopyYesterday() {
@@ -1882,12 +2079,25 @@
     $("datePicker").onchange = (e) => e.target.value && loadDay(e.target.value);
 
     // Lightbox
-    $("lightboxCloseBtn").onclick = closeLightbox;
+    $("lightboxCloseBtn").onclick = () => closeLightbox(false);
     $("photoLightbox").onclick = (e) => {
-      if (e.target === $("photoLightbox")) closeLightbox();
+      if (e.target === $("photoLightbox")) closeLightbox(false);
     };
 
-    // Quick actions on Today tab
+    // Interactive Calorie Ring Toggle
+    const toggleRing = () => {
+      state.ringMode = state.ringMode === "remaining" ? "consumed" : "remaining";
+      renderDashboard();
+    };
+    $("kcalRingToggle").onclick = toggleRing;
+    $("kcalRingToggle").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleRing();
+      }
+    });
+
+    // Quick actions on Today tab (1-row compact dock)
     $("btnCamera").onclick = () => {
       setCaptureMode("meal");
       $("cameraInput").click();
@@ -1897,12 +2107,62 @@
       setCaptureMode("label");
       $("cameraInput").click();
     };
-    $("btnVoiceLog").onclick = () => openCaptureModal(null, "meal", null, true);
     $("btnQuickFavorites").onclick = () => switchTab("products");
-    $("btnGallery").onclick = () => openCaptureModal(null, "meal");
-    $("fabCapture").onclick = () => openCaptureModal(null, "meal");
     $("btnQuickManual").onclick = () => openManualModal(null);
     $("btnCopyYesterday").onclick = handleCopyYesterday;
+
+    // FAB Speed-Dial Sheet
+    $("fabCapture").onclick = openFabSpeedDial;
+    $("fabSpeedCloseBtn").onclick = () => closeFabSpeedDial(false);
+    $("fabSpeedBackdrop").onclick = () => closeFabSpeedDial(false);
+    $("sdCamera").onclick = () => {
+      closeFabSpeedDial(false);
+      setCaptureMode("meal");
+      $("cameraInput").click();
+    };
+    $("sdBarcode").onclick = () => {
+      closeFabSpeedDial(false);
+      setTimeout(() => openBarcodeModal("log"), 30);
+    };
+    $("sdLabel").onclick = () => {
+      closeFabSpeedDial(false);
+      setCaptureMode("label");
+      $("cameraInput").click();
+    };
+    $("sdVoice").onclick = () => {
+      closeFabSpeedDial(false);
+      setTimeout(() => openCaptureModal(null, "meal", null, true), 30);
+    };
+    $("sdGallery").onclick = () => {
+      closeFabSpeedDial(false);
+      setTimeout(() => openCaptureModal(null, "meal"), 30);
+    };
+    $("sdManual").onclick = () => {
+      closeFabSpeedDial(false);
+      setTimeout(() => openManualModal(null), 30);
+    };
+    $("sdWeight").onclick = () => {
+      closeFabSpeedDial(false);
+      setTimeout(() => window.CaloPro && window.CaloPro.openWeightModal(), 30);
+    };
+    $("sdMacroCloser").onclick = () => {
+      closeFabSpeedDial(false);
+      setTimeout(() => window.CaloPro && window.CaloPro.openMacroCloserModal(), 30);
+    };
+
+    // History Metric (Kcal/Protein) & Range (7d/14d/30d) pills
+    document.querySelectorAll(".hist-metric-btn").forEach((btn) => {
+      btn.onclick = () => {
+        state.historyMetric = btn.dataset.metric === "protein" ? "protein" : "kcal";
+        if (state.lastHistoryData) renderHistoryChart(state.lastHistoryData.timeline);
+      };
+    });
+    document.querySelectorAll(".hist-range-btn").forEach((btn) => {
+      btn.onclick = () => {
+        state.historyDays = Number(btn.dataset.days) || 14;
+        loadHistory();
+      };
+    });
 
     // Products tab controls
     $("productsSearchInput").addEventListener("input", renderProductsList);
@@ -1911,14 +2171,14 @@
     $("btnScanToProducts").onclick = () => openBarcodeModal("products");
 
     // Quick-add product modal
-    $("quickProdCloseBtn").onclick = closeQuickProductModal;
-    $("quickProdBackdrop").onclick = closeQuickProductModal;
+    $("quickProdCloseBtn").onclick = () => closeQuickProductModal(false);
+    $("quickProdBackdrop").onclick = () => closeQuickProductModal(false);
     $("quickProdQtyInput").addEventListener("input", updateQuickProdLiveMacros);
     $("btnQuickProdConfirm").onclick = confirmQuickProductAdd;
 
     // Product form modal
-    $("prodFormCloseBtn").onclick = closeProductFormModal;
-    $("prodFormBackdrop").onclick = closeProductFormModal;
+    $("prodFormCloseBtn").onclick = () => closeProductFormModal(false);
+    $("prodFormBackdrop").onclick = () => closeProductFormModal(false);
     $("pfUnitG").onclick = () => setPfUnitType("g");
     $("pfUnitPiece").onclick = () => setPfUnitType("piece");
     $("pfUnitLabel").addEventListener("input", () => {
@@ -1927,8 +2187,8 @@
     $("btnSaveProduct").onclick = handleSaveProductForm;
 
     // Barcode modal controls
-    $("barcodeCloseBtn").onclick = closeBarcodeModal;
-    $("barcodeBackdrop").onclick = closeBarcodeModal;
+    $("barcodeCloseBtn").onclick = () => closeBarcodeModal(false);
+    $("barcodeBackdrop").onclick = () => closeBarcodeModal(false);
     $("btnManualEanLookup").onclick = () => handleBarcodeLookup($("manualEanInput").value);
     $("manualEanInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") handleBarcodeLookup($("manualEanInput").value);
@@ -1991,8 +2251,8 @@
     });
 
     $("btnClearPhoto").onclick = clearPendingPhoto;
-    $("modalCloseBtn").onclick = closeModal;
-    $("modalBackdrop").onclick = closeModal;
+    $("modalCloseBtn").onclick = () => closeModal(false);
+    $("modalBackdrop").onclick = () => closeModal(false);
 
     $("btnRunAi").onclick = () => runAiAnalysis(false);
     $("btnRefineAi").onclick = () => runAiAnalysis(true);
@@ -2237,7 +2497,7 @@
         if (state.swRegistration.waiting) {
           showPwaUpdateBanner(state.swRegistration.waiting);
         } else {
-          showToast("Masz już najnowszą wersję aplikacji (v7).");
+          showToast("Masz już najnowszą wersję aplikacji (v8).");
         }
       } catch {
         showToast("Nie udało się sprawdzić aktualizacji (sprawdź połączenie).");
@@ -2272,6 +2532,8 @@
     getDayData: () => state.dayData,
     guessDefaultSlot,
     showToast,
+    pushOverlay,
+    popOverlay,
     refreshDay: () => loadDay(state.currentDate),
     refreshAiUsage: () => refreshAiUsageUi(),
     openAnalysisInReview: (analysisObj) => {
@@ -2285,11 +2547,15 @@
       populateReviewFromAnalysis(state.baseAnalysis, guessDefaultSlot());
       showModalStep("stepReview");
       $("mealModal").classList.remove("hidden");
+      pushOverlay("mealModal", (fromPop) => closeModal(fromPop));
     },
   };
 
   // ---------- INIT ----------
   async function init() {
+    if (window.CaloIcons && typeof window.CaloIcons.hydrate === "function") {
+      window.CaloIcons.hydrate(document);
+    }
     populateAllSlotSelects();
     bindEvents();
     if (window.CaloPro && typeof window.CaloPro.init === "function") {
