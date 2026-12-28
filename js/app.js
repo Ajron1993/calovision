@@ -2237,7 +2237,7 @@
         if (state.swRegistration.waiting) {
           showPwaUpdateBanner(state.swRegistration.waiting);
         } else {
-          showToast("Masz już najnowszą wersję aplikacji (v6).");
+          showToast("Masz już najnowszą wersję aplikacji (v7).");
         }
       } catch {
         showToast("Nie udało się sprawdzić aktualizacji (sprawdź połączenie).");

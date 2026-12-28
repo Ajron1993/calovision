@@ -572,13 +572,28 @@
 
     suggestions.forEach((meal, idx) => {
       const ingHtml = (meal.ingredients || [])
-        .map(
-          (i) =>
-            `<li>
-              <span class="sug-ing-name">${escapeHtml(i.name)}</span>
-              <span class="sug-ing-vals"><strong>${Math.round(i.weight_g)} g</strong><small class="sug-ing-kcal">${Math.round(i.kcal)} kcal</small></span>
-            </li>`
-        )
+        .map((i) => {
+          const hasThermal = Number(i.cooked_weight_g) > 0 && i.cooked_state_label;
+          const rawTag = i.raw_state_label ? `${i.raw_state_label}: ` : "";
+          const thermalHtml = hasThermal
+            ? `<div class="sug-ing-thermal">⚖️ ${escapeHtml(rawTag)}<strong>${Math.round(i.weight_g)} g</strong> • ${escapeHtml(i.cooked_state_label)}: <strong>~${Math.round(i.cooked_weight_g)} g</strong></div>`
+            : "";
+          return `
+            <li class="sug-ing-item">
+              <div class="sug-ing-row-top">
+                <span class="sug-ing-name">${escapeHtml(i.name)}</span>
+                <span class="sug-ing-vals"><strong>${Math.round(i.weight_g)} g</strong><small class="sug-ing-kcal">${Math.round(i.kcal)} kcal</small></span>
+              </div>
+              <div class="sug-ing-row-sub">
+                <span class="sug-ing-macros">
+                  <span class="im-p">B: ${round1(i.protein_g)}g</span>
+                  <span class="im-f">T: ${round1(i.fat_g)}g</span>
+                  <span class="im-c">W: ${round1(i.carbs_g)}g</span>
+                </span>
+              </div>
+              ${thermalHtml}
+            </li>`;
+        })
         .join("");
 
       const card = document.createElement("div");

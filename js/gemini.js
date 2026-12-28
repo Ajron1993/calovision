@@ -42,7 +42,13 @@ Zasady działania:
 5. BARDZO WAŻNE — SPÓJNOŚĆ MATEMATYCZNA:
    - Dla KAŻDEGO pojedynczego składnika w "ingredients" podaj prawdziwe "weight_g", "kcal", "protein_g", "fat_g", "carbs_g" zgodne ze wzorem 4*B + 9*T + 4*W.
    - Pola główne posiłku ("total_weight_g", "kcal", "protein_g", "fat_g", "carbs_g") MUSZĄ być dokładną sumą składników z "ingredients".
-6. Jeśli pozostało bardzo mało kalorii (np. poniżej 150 kcal) lub jest nadwyżka, zaproponuj lekkie warianty wysokobiałkowe/niskokaloryczne i zaznacz to w "summary".`;
+6. WAGA PRZED I PO OBRÓBCE TERMICZNEJ (dla mięsa, ryb, ryżu, kasz, makaronu):
+   - Dla składników wymagających gotowania, pieczenia lub smażenia ZAWSZE podawaj bazowe "weight_g" i makro jako wagę PRZED obróbką (surowy / suchy) ORAZ dodatkowo podaj przeliczenie po obróbce w polach:
+     * "raw_state_label": "surowy" (dla mięsa/ryby) lub "suchy" (dla ryżu/makaronu/kaszy),
+     * "cooked_weight_g": orientacyjna waga po obróbce (dla mięsa/ryby ok. 75% wagi surowej, np. 200 g surowego kurczaka -> 150 g po upieczeniu; dla ryżu/makaronu/kaszy ok. 280% wagi suchej, np. 80 g suchego ryżu -> 225 g po ugotowaniu),
+     * "cooked_state_label": np. "po upieczeniu/usmażeniu" albo "po ugotowaniu".
+   - Dla produktów gotowych bez zmiany wagi (skyr, twaróg, pieczywo, warzywa surowe, owoce, oliwa, odżywka białkowa, gotowa kanapka) ustaw "raw_state_label": "", "cooked_weight_g": 0, "cooked_state_label": "".
+7. Jeśli pozostało bardzo mało kalorii (np. poniżej 150 kcal) lub jest nadwyżka, zaproponuj lekkie warianty wysokobiałkowe/niskokaloryczne i zaznacz to w "summary".`;
 
   const MEAL_RESPONSE_SCHEMA = {
     type: "OBJECT",
@@ -112,8 +118,21 @@ Zasady działania:
                   protein_g: { type: "NUMBER" },
                   fat_g: { type: "NUMBER" },
                   carbs_g: { type: "NUMBER" },
+                  raw_state_label: { type: "STRING" },
+                  cooked_weight_g: { type: "NUMBER" },
+                  cooked_state_label: { type: "STRING" },
                 },
-                required: ["name", "weight_g", "kcal", "protein_g", "fat_g", "carbs_g"],
+                required: [
+                  "name",
+                  "weight_g",
+                  "kcal",
+                  "protein_g",
+                  "fat_g",
+                  "carbs_g",
+                  "raw_state_label",
+                  "cooked_weight_g",
+                  "cooked_state_label",
+                ],
               },
             },
           },
@@ -248,7 +267,7 @@ Zasady działania:
             anyIngredientAdjusted = true;
           }
 
-          return {
+          const item = {
             name: String(ing?.name || "Składnik").trim() || "Składnik",
             weight_g,
             kcal,
@@ -256,6 +275,15 @@ Zasady działania:
             fat_g,
             carbs_g,
           };
+          const cookedW = round1(ing?.cooked_weight_g);
+          const rawLbl = String(ing?.raw_state_label || "").trim();
+          const cookedLbl = String(ing?.cooked_state_label || "").trim();
+          if (cookedW > 0 && cookedLbl) {
+            item.raw_state_label = rawLbl || "przed obróbką";
+            item.cooked_weight_g = cookedW;
+            item.cooked_state_label = cookedLbl;
+          }
+          return item;
         })
       : [];
 
@@ -578,6 +606,71 @@ Zasady działania:
     }
   }
 
+  /**
+   * Uzupełnia przeliczenie wagi przed/po obróbce termicznej, jeśli model nie wpisał go jawnie.
+   */
+  function enrichIngredientThermalWeight(ing) {
+    if (!ing || !(ing.weight_g > 0)) return ing;
+    if (ing.cooked_weight_g > 0 && ing.cooked_state_label) {
+      return ing;
+    }
+
+    const name = String(ing.name || "");
+    const lower = name.toLowerCase();
+    // Produkty gotowe / wędliny / kanapki — brak obróbki termicznej zmieniającej wagę
+    if (/(wędzon|plastr|szynk|polędwic[ay]?\s+sopock|kiełbas|kabanos|parówk|puszc|puszk|kanapk|wrap|tortill|gotow[aey]|wafle|chleb|pieczyw|bułk|mąk|napój|mleko)/.test(lower)) {
+      return ing;
+    }
+
+    const kcalPer100 = (ing.kcal / ing.weight_g) * 100;
+
+    // 1. Mięso chude / drób / białe ryby (ok. 25% ubytku wody podczas pieczenia/smażenia)
+    if (/(kurczak|indyk|drób|pierś z|filet z piersi|dorsz|mintaj|morszczuk|pstrąg|polędwic|schab|wołowin|wieprzow|cielęcin|mięso mielon|łosoś)/.test(lower)) {
+      const isFattyFish = /łosoś/.test(lower);
+      const isAlreadyCookedByName = /(pieczon|smażon|grillowan|gotowan|duszon)/.test(lower);
+
+      if (isAlreadyCookedByName || (!isFattyFish && kcalPer100 >= 155 && kcalPer100 <= 230)) {
+        return {
+          ...ing,
+          raw_state_label: "po obróbce",
+          cooked_weight_g: Math.round(ing.weight_g / 0.75),
+          cooked_state_label: "surowy przed obróbką",
+        };
+      }
+      if (kcalPer100 >= 65 && kcalPer100 <= (isFattyFish ? 220 : 154)) {
+        return {
+          ...ing,
+          raw_state_label: "surowy",
+          cooked_weight_g: Math.round(ing.weight_g * 0.75),
+          cooked_state_label: "po upieczeniu/usmażeniu",
+        };
+      }
+    }
+
+    // 2. Ryż / makaron / kasze (chłoną wodę ~2.7–2.8× podczas gotowania)
+    if (/(ryż|makaron|kasza|kaszy|quinoa|komosa)/.test(lower)) {
+      const isCookedByName = /ugotowan|gotowan/.test(lower);
+      if (isCookedByName || (kcalPer100 >= 85 && kcalPer100 <= 170)) {
+        return {
+          ...ing,
+          raw_state_label: "po ugotowaniu",
+          cooked_weight_g: Math.round(ing.weight_g / 2.8),
+          cooked_state_label: "suchy przed ugotowaniem",
+        };
+      }
+      if (kcalPer100 >= 280 && kcalPer100 <= 420) {
+        return {
+          ...ing,
+          raw_state_label: "suchy",
+          cooked_weight_g: Math.round(ing.weight_g * 2.8),
+          cooked_state_label: "po ugotowaniu",
+        };
+      }
+    }
+
+    return ing;
+  }
+
   function normalizeMacroSuggestions(raw, groundingInfo = null) {
     const list = Array.isArray(raw?.suggestions) ? raw.suggestions : [];
     const normalized = list.slice(0, 3).map((item) => {
@@ -592,6 +685,7 @@ Zasady działania:
         notes: item?.why_it_fits || "Propozycja AI (Domknij makro)",
         ingredients: item?.ingredients || [],
       });
+      base.ingredients = (base.ingredients || []).map(enrichIngredientThermalWeight);
       return {
         ...base,
         prep_time_min: Math.max(1, Math.min(60, Math.round(Number(item?.prep_time_min) || 5))),
@@ -622,7 +716,7 @@ Zasady działania:
     useSearchGrounding = true,
   }) {
     const jsonFormatHint =
-      '\n\nZwróć WYŁĄCZNIE poprawny obiekt JSON (bez tekstu przed ani po) o strukturze: {"summary": string, "suggestions": [{"meal_name": string, "prep_time_min": number, "why_it_fits": string, "total_weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number, "ingredients": [{"name": string, "weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number}]}]}.';
+      '\n\nZwróć WYŁĄCZNIE poprawny obiekt JSON (bez tekstu przed ani po) o strukturze: {"summary": string, "suggestions": [{"meal_name": string, "prep_time_min": number, "why_it_fits": string, "total_weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number, "ingredients": [{"name": string, "weight_g": number, "kcal": number, "protein_g": number, "fat_g": number, "carbs_g": number, "raw_state_label": string, "cooked_weight_g": number, "cooked_state_label": string}]}]}.';
 
     const buildStandardPayload = (useSchema) => {
       const genConfig = {
